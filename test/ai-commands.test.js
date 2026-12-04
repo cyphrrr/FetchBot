@@ -116,15 +116,16 @@ test('Ohne postCommand (z. B. Panel-Test) oder ohne freigegebene Befehle: kein W
 
 // --- Ausführen ---
 
-test('Befehl ohne Ziel: ausgeführt, VOR dem KI-Text gepostet, geloggt ohne Inhalt; ziel wird ignoriert', async () => {
+test('Befehl ohne Ziel: ausgeführt, ist selbst die Antwort (kein KI-Text, kein 2. Aufruf); ziel ignoriert', async () => {
   const s = setup([{ befehl: 'eierlikoer', ziel: 1 }]);
   const result = await s.ask();
-  assert.equal(result.flag, 'ok');
-  assert.deepEqual(s.events, ['befehl', 'antwort']);
+  assert.deepEqual(result, { text: null, flag: 'befehl' });
+  assert.deepEqual(s.events, ['befehl']);
+  assert.equal(s.client.requests.length, 1);
   assert.equal(s.posted[0].content, '🥚🥃 Runde für alle!');
   assert.deepEqual(s.posted[0].allowedMentions, { parse: [], users: [] });
-  assert.match(toolResults(s.client)[0], /Ausgeführt: \/eierlikoer/);
   assert.ok(s.logs.includes('[ki] befehl: eierlikoer'));
+  assert.ok(s.logs.includes('[ki] erwähnung: befehl'));
   assert.ok(!s.logs.some((l) => l.includes('Runde für alle')));
   assert.equal(s.ai.status().counts.befehl, 1);
   // Regeln und Personenliste stehen im Prompt.
@@ -166,9 +167,33 @@ test('Zweiter Befehl in derselben Antwort wird abgelehnt', async () => {
   const s = setup([{ befehl: 'eierlikoer' }, { befehl: 'keks', ziel: 1 }], { targets: [LENA] });
   await s.ask();
   assert.equal(s.posted.length, 1);
-  const [first, second] = toolResults(s.client);
-  assert.match(first, /Ausgeführt/);
-  assert.match(second, /Nicht ausgeführt: Nur ein Befehl pro Nachricht/);
+  assert.equal(s.posted[0].content, '🥚🥃 Runde für alle!');
+  // Beide Aufrufe liefen durch die Schleife, gepostet wurde nur der erste.
+  assert.equal(s.logs.filter((l) => l === `[ki] werkzeug: ${COMMAND_TOOL_NAME}`).length, 2);
+  assert.equal(s.ai.status().counts.befehl, 1);
+  assert.equal(s.client.requests.length, 1);
+});
+
+test('Erst abgelehnt, dann gültig: der gültige Befehl wird gepostet, danach Schluss', async () => {
+  const client = {
+    requests: [],
+    messages: {
+      async create(params) {
+        client.requests.push(params);
+        const input = client.requests.length === 1 ? { befehl: 'keks' } : { befehl: 'keks', ziel: 1 };
+        return { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: `tu_${client.requests.length}`, name: COMMAND_TOOL_NAME, input }] };
+      },
+    },
+  };
+  const posted = [];
+  const ai = createAi({
+    client, getConfig: () => ({ name: 'Napoli', perMinute: 100, cooldownSeconds: 0, dailyLimit: 100 }),
+    wordList: { matches: () => false }, getCommands: () => commands(), log: () => {}, logError: () => {},
+  });
+  const result = await ai.reply({ userId: AUTHOR, authorName: 'Jule', text: 'Keks!', targets: [LENA], postCommand: async (c) => posted.push(c) });
+  assert.equal(result.flag, 'befehl');
+  assert.deepEqual(posted.map((p) => p.content), ['<@300> bekommt einen Keks 🍪']);
+  assert.equal(client.requests.length, 2);
 });
 
 test('Posten scheitert: Ergebnis "Nicht ausgeführt", Antwort kommt trotzdem', async () => {

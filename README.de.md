@@ -229,7 +229,8 @@ einschaltbar (Standard: alles aus):
   nennt Titel, Spiel und Dauer. Keine Personendaten.
 - **Befehle per Erwähnung** (nur zusammen mit den Erwähnungen) — „@Bot schmeiß mal 'ne
   Runde!“ führt einen Textbefehl wie `/eierlikoer` genauso aus wie der Slash-Befehl (gleiche
-  Zufallsantwort), als eigene Nachricht vor dem kurzen Satz des Bots. Details unten.
+  Zufallsantwort), als Antwort auf die Nachricht. Dieser Post *ist* die Antwort; die KI
+  schreibt nichts Eigenes dazu. Details unten.
 
 **Befehle per Erwähnung.** Jeder Textbefehl hat im Panel-Editor zwei zusätzliche Felder:
 
@@ -246,8 +247,9 @@ erwähnt ist — nie die schreibende Person, nie den Bot. Die KI sieht nur eine 
 Liste von Anzeigenamen und nennt eine Nummer; die Discord-ID setzt der Bot ein. Ist niemand
 Drittes erwähnt (oder die Nummer ungültig), wird nichts gepostet und die KI fragt nach, wer
 gemeint ist. **Höchstens ein Befehl pro Nachricht.** Der Befehlstext ist fester Text aus
-`commands.json` und pingt nur die Ziel-Person (nie @everyone/@here); der eigene Satz der KI
-läuft weiter durch alle Filter. Limits, Cooldown, Tageslimit und Kanal-Freigabe gelten
+`commands.json` und pingt nur die Ziel-Person (nie @everyone/@here). Nur wenn kein Befehl
+ausgeführt wird, antwortet die KI selbst (z. B. mit der Rückfrage, wer gemeint ist); dieser
+Text läuft wie immer durch alle Filter. Limits, Cooldown, Tageslimit und Kanal-Freigabe gelten
 unverändert. Log-Zeile: `[ki] befehl: eierlikoer` (ohne Nachrichteninhalt).
 
 Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
