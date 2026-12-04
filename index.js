@@ -4,7 +4,12 @@ import { existsSync, mkdirSync, copyFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { loadCommands, saveCommands, safeEqual, TARGET_TOKEN, TARGET_OPTION } from './store.js';
-import { loadSettings, saveSettings, normalizeMention, normalizeDistributor, normalizeChatBridge } from './settings.js';
+import {
+  loadSettings, saveSettings, normalizeMention, normalizeDistributor, normalizeChatBridge,
+  BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX,
+} from './settings.js';
+import { loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey } from './birthdays.js';
+import { createBirthdayScheduler } from './birthday-schedule.js';
 import { emojiMatches } from './emoji.js';
 import { createTwitchClient, buildLiveEmbed, parseHexColor } from './twitch.js';
 import { createAdminServer } from './admin.js';
@@ -53,6 +58,9 @@ const {
   ADMIN_TRUST_PROXY = '',
   // Optional: schützt /notify. Leer = offen (nur intern erreichbar, siehe README).
   NOTIFY_TOKEN = '',
+  // Optional: Kanal für Geburtstags-Glückwünsche. Gilt, solange im Panel kein
+  // Kanal gewählt ist — so läuft der Kalender auch ganz ohne Admin-Panel.
+  BIRTHDAY_CHANNEL_ID = '',
 } = process.env;
 
 // Nur der Bot-Token ist wirklich Pflicht — ohne ihn kann der Bot sich nicht
@@ -86,6 +94,14 @@ const SETTINGS_FILE = process.env.SETTINGS_FILE || join(dirname(COMMANDS_FILE), 
 const settingsLoad = loadSettings(SETTINGS_FILE, MENTION_ROLE_ID);
 if (settingsLoad.error) console.error(`[settings] ${settingsLoad.error}`);
 let settings = settingsLoad.settings;
+
+// Geburtstage (nur Tag + Monat) ebenfalls im data/-Mount, eigene Datei, weil die
+// Liste mit der Community wächst und nicht bei jeder Einstellung neu geschrieben
+// werden soll.
+const BIRTHDAYS_FILE = process.env.BIRTHDAYS_FILE || join(dirname(COMMANDS_FILE), 'birthdays.json');
+const birthdaysLoad = loadBirthdays(BIRTHDAYS_FILE);
+for (const msg of birthdaysLoad.errors) console.error(`[geburtstag] ${msg}`);
+let birthdays = birthdaysLoad.birthdays;
 
 // /live braucht alle drei Twitch-Werte; fehlt einer, wird der Befehl weggelassen.
 const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
@@ -385,13 +401,296 @@ if (bridge) {
   client.on('messageDelete', (message) => bridge.handleDiscordDelete(message));
 }
 
+// --- Geburtstagskalender ---
+
+// Slash-Befehl und Panel schreiben beide birthdays.json — nacheinander, damit sich
+// zwei gleichzeitige Änderungen nicht gegenseitig überschreiben. Der Mutator
+// bekommt den aktuellen Stand erst innerhalb der Sperre.
+let birthdayLock = Promise.resolve();
+function mutateBirthdays(mutator) {
+  const run = birthdayLock.then(() => {
+    const next = mutator({ ...birthdays });
+    birthdays = saveBirthdays(BIRTHDAYS_FILE, next);
+    return birthdays;
+  });
+  birthdayLock = run.catch(() => {});
+  return run;
+}
+
+/** Kanal aus dem Panel, sonst der Env-Default. Leer = Ansagen aus. */
+const birthdayChannelId = () => settings.birthday.channelId || BIRTHDAY_CHANNEL_ID;
+
+/** "a", "a und b", "a, b und c" */
+function joinNames(list) {
+  return list.length <= 1 ? list.join('') : `${list.slice(0, -1).join(', ')} und ${list[list.length - 1]}`;
+}
+
+/** Zerlegt Zeilen in Nachrichten ≤ 2000 Zeichen (Discord-Limit). */
+function chunkLines(lines, max = 2000) {
+  const out = [];
+  let cur = '';
+  for (const line of lines) {
+    const next = cur ? `${cur}\n${line}` : line;
+    if (next.length > max && cur) { out.push(cur); cur = line.slice(0, max); } else cur = next.slice(0, max);
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** Mention-Präfix der Geburtstags-Ansage (wie buildMention, aber eigene Einstellung). */
+function birthdayMentionPrefix() {
+  const m = settings.birthday.mention;
+  if (!m || m === 'off') return { text: '', allowed: {} };
+  if (m === 'everyone') return { text: '@everyone', allowed: { parse: ['everyone'] } };
+  return { text: `<@&${m}>`, allowed: { roles: [m] } };
+}
+
+async function fetchBirthdayChannel() {
+  const channelId = birthdayChannelId();
+  if (!channelId) throw httpError(400, 'Kein Geburtstags-Kanal konfiguriert');
+  if (!client.isReady()) throw httpError(503, 'Bot ist noch nicht mit Discord verbunden');
+  const channel = await client.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased()) throw httpError(400, `Kanal ${channelId} ist kein Textkanal (oder Bot hat keinen Zugriff)`);
+  return channel;
+}
+
+/**
+ * Sagt die fälligen Geburtstage an. days = [{ day, userIds, belated }].
+ * Wer den Server verlassen hat, wird übersprungen (kein Geister-Ping). Alles in
+ * einer Sammel-Nachricht. Wirft, wenn Discord nicht erreichbar ist — dann bleibt
+ * lastRun stehen und der Scheduler versucht es später erneut.
+ */
+async function announceBirthdays(days) {
+  const channel = await fetchBirthdayChannel();
+  const guild = channel.guild;
+  if (!guild) throw new Error('Geburtstags-Kanal gehört zu keinem Server');
+
+  const lines = [];
+  const pinged = [];
+  for (const { day, userIds, belated } of days) {
+    const present = [];
+    for (const id of userIds) {
+      const member = await guild.members.fetch(id).catch((err) => {
+        // 10007 = Unknown Member: hat den Server verlassen -> still überspringen.
+        if (err?.code === 10007 || err?.code === 10013) return null;
+        throw err;
+      });
+      if (member) present.push(id);
+      else console.log(`[geburtstag] ${id} ist nicht mehr auf dem Server — übersprungen`);
+    }
+    if (!present.length) continue;
+    pinged.push(...present);
+    const names = joinNames(present.map((id) => `<@${id}>`));
+    if (belated) {
+      const date = parseDayKey(day);
+      lines.push(`🎈 Nachträglich alles Gute an ${names} (Geburtstag am ${formatDate(toDateString(date.getMonth() + 1, date.getDate()))})!`);
+    } else {
+      lines.push(settings.birthday.message.replaceAll(BIRTHDAY_PLACEHOLDER, names));
+    }
+  }
+  if (!lines.length) return;
+
+  const prefix = birthdayMentionPrefix();
+  if (prefix.text) lines.unshift(prefix.text);
+  for (const content of chunkLines(lines)) {
+    // Nur die Geburtstagskinder (+ ggf. die konfigurierte Rolle/@everyone) pingen.
+    await channel.send({ content, allowedMentions: { users: pinged, ...prefix.allowed } });
+  }
+}
+
+const birthdayScheduler = createBirthdayScheduler({
+  getBirthdays: () => birthdays,
+  getConfig: () => ({ hour: settings.birthday.hour, channelId: birthdayChannelId() }),
+  getLastRun: () => settings.birthday.lastRun,
+  setLastRun: (day) => {
+    settings = saveSettings(SETTINGS_FILE, { ...settings, birthday: { ...settings.birthday, lastRun: day } });
+  },
+  announce: announceBirthdays,
+});
+
+/**
+ * Alle Mitglieder des Servers fürs Panel-Dropdown (ohne Bots). Holt einmal die
+ * komplette Liste (braucht den GuildMembers-Intent, ist eh an) und hält sie 60s.
+ */
+let membersFetchedAt = 0;
+async function getGuildMembers() {
+  if (!DISCORD_GUILD_ID || !client.isReady()) return [];
+  const guild = client.guilds.cache.get(DISCORD_GUILD_ID);
+  if (!guild) return [];
+  if (Date.now() - membersFetchedAt > 60_000) {
+    try {
+      await guild.members.fetch();
+      membersFetchedAt = Date.now();
+    } catch (err) {
+      console.error(`[geburtstag] Mitgliederliste nicht abrufbar: ${err.message}`);
+    }
+  }
+  return [...guild.members.cache.values()]
+    .filter((m) => !m.user.bot)
+    .map((m) => ({ id: m.id, name: m.displayName, tag: m.user.username }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+}
+
+/** Alles, was das Panel-Modul "Geburtstage" anzeigt. */
+async function getBirthdayState() {
+  const members = await getGuildMembers();
+  const byId = new Map(members.map((m) => [m.id, m]));
+  return {
+    birthdays: Object.entries(birthdays).map(([userId, e]) => ({
+      userId,
+      date: e.date,
+      name: byId.get(userId)?.name ?? null, // null = (nicht mehr) auf dem Server
+      tag: byId.get(userId)?.tag ?? null,
+    })),
+    members,
+    channels: getTextChannels(),
+    roles: getGuildRoles(),
+    settings: settings.birthday,
+    envChannelId: BIRTHDAY_CHANNEL_ID || null,
+    placeholder: BIRTHDAY_PLACEHOLDER,
+    messageMax: BIRTHDAY_MESSAGE_MAX,
+    scheduler: birthdayScheduler.status(),
+  };
+}
+
+/** Geburtstag setzen (anlegen oder ändern). Wirft 400 bei ungültigem Datum. */
+async function setBirthday(userId, { month, day } = {}) {
+  const id = String(userId ?? '');
+  const problem = validateBirthday(id, { month, day });
+  if (problem) throw httpError(400, problem);
+  const date = toDateString(month, day);
+  await mutateBirthdays((current) => ({
+    ...current,
+    [id]: { date, addedAt: current[id]?.addedAt ?? new Date().toISOString() },
+  }));
+  return { userId: id, date };
+}
+
+/** Geburtstag löschen. Wirft 404, wenn keiner eingetragen ist. */
+async function deleteBirthday(userId) {
+  await mutateBirthdays((current) => {
+    if (!current[userId]) throw httpError(404, 'Kein Geburtstag eingetragen');
+    const next = { ...current };
+    delete next[userId];
+    return next;
+  });
+}
+
+/**
+ * Einstellungen aus dem Panel ({channelId, mention, hour, message}) streng prüfen,
+ * speichern und den Scheduler neu planen. lastRun bleibt unangetastet.
+ */
+function setBirthdaySettings(data) {
+  const d = data && typeof data === 'object' ? data : {};
+  const next = { ...settings.birthday };
+
+  if (d.channelId !== undefined) {
+    const ch = String(d.channelId ?? '').trim();
+    if (ch && !/^\d{5,25}$/.test(ch)) throw httpError(400, 'Ungültige Kanal-ID');
+    const channels = getTextChannels();
+    if (ch && channels.length && !channels.some((c) => c.id === ch)) {
+      throw httpError(400, 'Kanal gehört nicht zum Server oder ist kein Textkanal');
+    }
+    next.channelId = ch;
+  }
+  if (d.mention !== undefined) {
+    try { next.mention = normalizeMention(d.mention); } catch (err) { throw httpError(400, err.message); }
+  }
+  if (d.hour !== undefined) {
+    const h = Number(d.hour);
+    if (!Number.isInteger(h) || h < 0 || h > 23) throw httpError(400, 'Uhrzeit muss eine volle Stunde zwischen 0 und 23 sein');
+    next.hour = h;
+  }
+  if (d.message !== undefined) {
+    const msg = String(d.message ?? '').trim();
+    if (!msg) throw httpError(400, 'Nachricht ist leer');
+    if (msg.length > BIRTHDAY_MESSAGE_MAX) throw httpError(400, `Nachricht darf max ${BIRTHDAY_MESSAGE_MAX} Zeichen haben`);
+    if (!msg.includes(BIRTHDAY_PLACEHOLDER)) throw httpError(400, `${BIRTHDAY_PLACEHOLDER} fehlt — dort erscheint das Geburtstagskind`);
+    next.message = msg;
+  }
+
+  settings = saveSettings(SETTINGS_FILE, { ...settings, birthday: next });
+  // Neu planen; ist die Uhrzeit heute schon vorbei und heute noch nicht gratuliert
+  // (z.B. Kanal gerade erst gewählt), wird sofort nachgeholt.
+  if (client.isReady()) birthdayScheduler.reschedule();
+  return settings.birthday;
+}
+
+/** Probe-Nachricht in den Geburtstags-Kanal (Rechte prüfen). Pingt niemanden. */
+async function testBirthdayPost() {
+  const channel = await fetchBirthdayChannel();
+  const content = '🧪 Testnachricht des Geburtstagskalenders:\n' +
+    settings.birthday.message.replaceAll(BIRTHDAY_PLACEHOLDER, '**Testperson**');
+  await channel.send({ content, allowedMentions: { parse: [] } });
+  return { channel: channel.name ?? channel.id };
+}
+
+/** /geburtstag setzen | entfernen | anzeigen — Antworten nur für den Aufrufer sichtbar. */
+async function handleBirthdayCommand(interaction) {
+  const sub = interaction.options.getSubcommand();
+  const userId = interaction.user.id;
+  const reply = (content) => interaction.reply({ content, ephemeral: true });
+
+  if (sub === 'setzen') {
+    const day = interaction.options.getInteger('tag', true);
+    const month = interaction.options.getInteger('monat', true);
+    try {
+      const { date } = await setBirthday(userId, { month, day });
+      const hint = birthdayChannelId() ? '' : '\n_(Hinweis: Auf diesem Server sind die Glückwünsche noch nicht eingerichtet.)_';
+      return reply(`🎂 Gespeichert: **${formatDate(date)}**. Ich gratuliere dir an deinem Tag!${hint}`);
+    } catch (err) {
+      return reply(`❌ ${err.message}`);
+    }
+  }
+  if (sub === 'entfernen') {
+    try {
+      await deleteBirthday(userId);
+      return reply('🗑️ Dein Geburtstag wurde entfernt.');
+    } catch (err) {
+      return reply(err.httpStatus === 404 ? 'Du hast keinen Geburtstag eingetragen.' : `❌ ${err.message}`);
+    }
+  }
+  if (sub === 'anzeigen') {
+    const entry = birthdays[userId];
+    return reply(entry
+      ? `🎂 Eingetragen ist: **${formatDate(entry.date)}**. Ändern mit \`/geburtstag setzen\`, löschen mit \`/geburtstag entfernen\`.`
+      : 'Du hast noch keinen Geburtstag eingetragen. Das geht mit `/geburtstag setzen`.');
+  }
+  return reply('Unbekannter Unterbefehl.');
+}
+
+const BIRTHDAY_COMMAND = {
+  name: 'geburtstag',
+  description: 'Deinen Geburtstag eintragen, anzeigen oder entfernen',
+  options: [
+    {
+      name: 'setzen',
+      description: 'Geburtstag eintragen oder ändern (nur Tag und Monat)',
+      type: ApplicationCommandOptionType.Subcommand,
+      options: [
+        { name: 'tag', description: 'Tag (1–31)', type: ApplicationCommandOptionType.Integer, required: true, min_value: 1, max_value: 31 },
+        {
+          name: 'monat', description: 'Monat', type: ApplicationCommandOptionType.Integer, required: true,
+          choices: ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
+            .map((name, i) => ({ name, value: i + 1 })),
+        },
+      ],
+    },
+    { name: 'anzeigen', description: 'Zeigt, was für dich eingetragen ist', type: ApplicationCommandOptionType.Subcommand },
+    { name: 'entfernen', description: 'Deinen Geburtstag löschen', type: ApplicationCommandOptionType.Subcommand },
+  ],
+};
+
 // --- Slash-Befehle ---
 
 // Code-Befehle haben Vorrang: eine gleichnamige JSON-Eintragung darf /live nicht verdecken.
-const CODE_COMMANDS = liveEnabled ? [{ name: 'live', description: 'Läuft gerade ein Stream?' }] : [];
+const CODE_COMMANDS = [
+  ...(liveEnabled ? [{ name: 'live', description: 'Läuft gerade ein Stream?' }] : []),
+  BIRTHDAY_COMMAND,
+];
 // Auch reserviert, wenn der Code-Befehl gerade deaktiviert ist — sonst legt man
 // heute einen Textbefehl "live" an und wundert sich nach dem Twitch-Setup.
-const RESERVED_NAMES = ['live'];
+const RESERVED_NAMES = ['live', 'geburtstag'];
 
 let textCommands = {};
 
@@ -492,6 +791,15 @@ client.on('interactionCreate', async (interaction) => {
       return await interaction.reply({ content: reply, allowedMentions: { parse: ['users'] } });
     } catch (err) {
       console.error(`[command] /${interaction.commandName} Fehler:`, err.message);
+      return;
+    }
+  }
+
+  if (interaction.commandName === 'geburtstag') {
+    try {
+      return await handleBirthdayCommand(interaction);
+    } catch (err) {
+      console.error('[geburtstag] /geburtstag Fehler:', err.message);
       return;
     }
   }
@@ -635,6 +943,12 @@ if (ADMIN_PASSWORD) {
       bridge: bridge
         ? { available: true, enabled: settings.chatBridge.enabled, connection: bridge.status().connection, account: twitchAuth.info().login }
         : { available: false, missingEnv: bridgeMissingEnv },
+      birthday: {
+        count: Object.keys(birthdays).length,
+        channelId: birthdayChannelId() || null,
+        lastRun: settings.birthday.lastRun || null,
+        ...birthdayScheduler.status(),
+      },
     }),
     getCommands: () => textCommands,
     codeCommands: CODE_COMMANDS,
@@ -661,6 +975,13 @@ if (ADMIN_PASSWORD) {
       refreshMod: () => bridge.refreshModStatus(),
     },
     bridgeUnavailable: bridge ? null : { missingEnv: bridgeMissingEnv },
+    birthdays: {
+      getState: getBirthdayState,
+      set: setBirthday,
+      remove: deleteBirthday,
+      setSettings: setBirthdaySettings,
+      testPost: testBirthdayPost,
+    },
   });
   adminApp.listen(Number(ADMIN_PORT), () => {
     console.log(`[admin] Panel lauscht auf Port ${ADMIN_PORT}`);
@@ -675,6 +996,10 @@ client.once('clientReady', async () => {
   if (!liveEnabled) console.log('[discord] /live ausgelassen — TWITCH_CLIENT_ID/SECRET/LOGIN unvollständig');
   if (bridge) bridge.reconcile();
   else console.log(`[brücke] nicht verfügbar — fehlt: ${bridgeMissingEnv.join(', ')}`);
+  // Erst nach der Discord-Verbindung starten: holt verpasste Tage nach und plant
+  // den nächsten Lauf. Ohne Kanal bleibt der Kalender still (nur Einträge).
+  if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
+  birthdayScheduler.start();
 });
 
 // Nach einem Discord-Reconnect die Brücke ggf. wieder anwerfen.
@@ -704,6 +1029,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     console.log(`[exit] ${signal} empfangen, fahre herunter`);
     server.close();
     bridge?.stop();
+    birthdayScheduler.stop();
     client.destroy();
     process.exit(0);
   });

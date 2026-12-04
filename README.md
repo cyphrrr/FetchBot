@@ -31,6 +31,7 @@ A small Discord bot with a browser admin panel:
 | --- | --- |
 | Text slash-commands + admin panel | `DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID`, `ADMIN_PASSWORD` |
 | Reaction roles | above + **Server Members Intent** + `Manage Roles` |
+| Birthday calendar (`/geburtstag`) | `DISCORD_GUILD_ID` + a channel (panel or `BIRTHDAY_CHANNEL_ID`) + `TZ` |
 | Twitch `/live` command | above + `TWITCH_CLIENT_ID/SECRET/LOGIN` |
 | Twitch go-live post (`/notify`) | above + `DISCORD_CHANNEL_ID` + an external poller (e.g. n8n) |
 | Twitch ↔ Discord chat bridge | `/live` values + `TWITCH_REDIRECT_URI` + panel + **Message Content Intent** + a Twitch bot account |
@@ -91,6 +92,8 @@ the annotated list. The essentials:
 | `TWITCH_CLIENT_ID/SECRET/LOGIN` | For `/live` and the chat bridge; all three or none. |
 | `TWITCH_REDIRECT_URI` | Enables the chat bridge (OAuth callback of the panel, e.g. `https://bot.example.com/twitch/callback`). |
 | `NOTIFY_TOKEN` | If set, `/notify` requires header `X-Notify-Token`. |
+| `BIRTHDAY_CHANNEL_ID` | Birthday greeting channel, used while none is picked in the panel. |
+| `TZ` | Time zone for the birthday calendar (default `Europe/Berlin` via compose). |
 | `HTTP_PORT` | Internal notify/health port (also drives the compose port mapping). |
 | `BOT_CONTAINER_NAME` | Container name (compose); rename to run several instances. |
 
@@ -148,6 +151,34 @@ emoji, and reacting grants the mapped role (un-reacting removes it). Configure a
 channel, title, description (Markdown) and the emoji→role list; the editor shows a live
 preview. Requirements: the **Server Members Intent** and a bot role above every role it
 hands out.
+
+## Birthday calendar
+
+Members manage their own birthday with **`/geburtstag`** (replies are only visible to
+them):
+
+- `/geburtstag setzen tag:<1–31> monat:<month>` — add or change
+- `/geburtstag anzeigen` — show what's stored
+- `/geburtstag entfernen` — delete
+
+Only **day and month** are stored — no year, no age. The data lives in
+`data/birthdays.json`. In the panel under **Geburtstage** you pick the channel, an
+optional extra ping (role / `@everyone`), the hour and the message (`{user}` becomes the
+mention(s)); you can also add, change and delete entries there and send a test message.
+
+**How the daily greeting is guaranteed** — there is no external cron involved:
+
+- An internal timer fires at the configured hour (local time per `TZ`).
+- The last completed day is stored (`settings.json` → `birthday.lastRun`). A restart on
+  the same day never posts twice.
+- If the bot was offline at that hour, it catches up on start; missed days (up to 7)
+  are greeted belatedly in the same message.
+- If Discord is unreachable, nothing is marked done and it retries every 15 minutes.
+- Several birthdays on one day → one combined message. Members who left the server are
+  skipped. 29 February is celebrated on 28 February in non-leap years.
+
+`TZ` matters: in the container it defaults to `Europe/Berlin` (compose). Without a channel
+the calendar only collects entries.
 
 ## Optional: Twitch go-live notifications
 

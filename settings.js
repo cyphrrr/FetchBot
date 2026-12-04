@@ -1,4 +1,5 @@
-// Laufzeit-Einstellungen (Live-Ansage-Mention + Rollenverteiler + Chat-Brücke). Liegt als
+// Laufzeit-Einstellungen (Live-Ansage-Mention + Rollenverteiler + Chat-Brücke +
+// Geburtstagskalender). Liegt als
 // settings.json im data/-Mount neben commands.json und überlebt damit Rebuilds.
 // Erweiterbar: weitere Felder einfach in normalizeSettings ergänzen.
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
@@ -118,6 +119,38 @@ export function normalizeChatBridge(raw) {
   };
 }
 
+// --- Geburtstagskalender ---
+// { channelId, mention, hour, message, lastRun } — wohin und wann gratuliert wird.
+// Die Geburtstage selbst liegen in birthdays.json, hier nur Einstellung + Zustand.
+// lastRun ("YYYY-MM-DD") ist der zuletzt erledigte Tag: Grundlage dafür, dass
+// nichts doppelt und nichts verpasst wird (siehe birthday-schedule.js).
+export const BIRTHDAY_PLACEHOLDER = '{user}';
+export const BIRTHDAY_DEFAULT_MESSAGE = '🎉 Alles Gute zum Geburtstag, {user}! 🎂';
+export const BIRTHDAY_DEFAULT_HOUR = 9;
+export const BIRTHDAY_MESSAGE_MAX = 1500;
+
+/**
+ * Prüft/normalisiert die Geburtstags-Einstellung. Tolerant (wirft nicht) — eine
+ * kaputte Mention fällt auf 'off', eine kaputte Stunde auf den Default. Strenge
+ * Prüfung beim Speichern aus dem Panel macht index.js (setBirthdaySettings).
+ */
+export function normalizeBirthdaySettings(raw) {
+  const b = raw && typeof raw === 'object' ? raw : {};
+  const channelId = str(b.channelId, 30);
+  let mention;
+  try { mention = normalizeMention(b.mention); } catch { mention = MENTION_OFF; }
+  const hour = Number(b.hour);
+  const message = str(b.message, BIRTHDAY_MESSAGE_MAX);
+  const lastRun = str(b.lastRun, 10);
+  return {
+    channelId: /^\d{5,25}$/.test(channelId) ? channelId : '',
+    mention,
+    hour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : BIRTHDAY_DEFAULT_HOUR,
+    message: message || BIRTHDAY_DEFAULT_MESSAGE,
+    lastRun: /^\d{4}-\d{2}-\d{2}$/.test(lastRun) ? lastRun : '',
+  };
+}
+
 /** Rohobjekt -> geprüftes Settings-Objekt. */
 export function normalizeSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
@@ -125,6 +158,7 @@ export function normalizeSettings(raw) {
     mention: normalizeMention(s.mention),
     roleDistributors: normalizeDistributors(s),
     chatBridge: normalizeChatBridge(s.chatBridge),
+    birthday: normalizeBirthdaySettings(s.birthday),
   };
 }
 
