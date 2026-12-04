@@ -3,6 +3,7 @@ import {
   ApplicationCommandOptionType,
 } from 'discord.js';
 import express from 'express';
+import Anthropic from '@anthropic-ai/sdk';
 import { existsSync, mkdirSync, copyFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -10,8 +11,11 @@ import { loadCommands, saveCommands, safeEqual, TARGET_TOKEN, TARGET_OPTION } fr
 import {
   loadSettings, saveSettings, normalizeMention, normalizeDistributor, normalizeChatBridge,
   BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX, BIRTHDAY_MESSAGES_MAX, BIRTHDAY_GIFS_MAX,
-  parseBirthdayMessages, parseBirthdayGifs, pickRandom,
+  parseBirthdayMessages, parseBirthdayGifs, pickRandom, normalizeAiSettings, AI_LIMITS,
 } from './settings.js';
+import { createAi, DEFAULT_AI_MODEL } from './ai.js';
+import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
+import { cleanPersona } from './ai-prompt.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
@@ -68,6 +72,9 @@ const {
   // Optional: Kanal für Geburtstags-Glückwünsche. Gilt, solange im Panel kein
   // Kanal gewählt ist — so läuft der Kalender auch ganz ohne Admin-Panel.
   BIRTHDAY_CHANNEL_ID = '',
+  // Optional: KI-Stimme über die Claude API. Leer = aus, der Bot bleibt bei festen Texten.
+  ANTHROPIC_API_KEY = '',
+  AI_MODEL = '',
 } = process.env;
 
 // Nur der Bot-Token ist wirklich Pflicht — ohne ihn kann der Bot sich nicht
@@ -110,6 +117,27 @@ const birthdaysLoad = loadBirthdays(BIRTHDAYS_FILE);
 for (const msg of birthdaysLoad.errors) console.error(`[geburtstag] ${msg}`);
 let birthdays = birthdaysLoad.birthdays;
 
+// KI-Stimme: nur mit API-Key. Ob und wo sie spricht, entscheidet das Panel
+// (settings.ai, Standard: alles aus). Die Wortliste liegt im data/-Mount und wird
+// beim ersten Start aus der mitgelieferten Vorlage angelegt.
+const aiAvailable = Boolean(ANTHROPIC_API_KEY);
+const aiModel = AI_MODEL || DEFAULT_AI_MODEL;
+const aiWordList = createWordList(join(dirname(COMMANDS_FILE), 'ai-wortliste.txt'), {
+  bundled: fileURLToPath(new URL('./ai-wortliste.txt', import.meta.url)),
+});
+/** Name, unter dem die KI spricht: aus dem Panel, sonst der Discord-Name des Bots. */
+function aiName() {
+  return settings.ai.name || client.user?.displayName || client.user?.username || BRAND_NAME || 'Bot';
+}
+const ai = aiAvailable
+  ? createAi({
+    client: new Anthropic({ apiKey: ANTHROPIC_API_KEY }),
+    model: aiModel,
+    wordList: aiWordList,
+    getConfig: () => ({ ...settings.ai, name: aiName() }),
+  })
+  : null;
+
 // /live braucht alle drei Twitch-Werte; fehlt einer, wird der Befehl weggelassen.
 const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
 
@@ -138,6 +166,9 @@ const bridgeAvailable = bridgeMissingEnv.length === 0;
 //                        Bot -> Privileged Gateway Intents "Message Content Intent"
 //                        aktivieren, sonst startet der Container nicht ("Used disallowed
 //                        intents"). Ohne Brücken-Config wird er nicht angefordert.
+// GuildMessages allein:  auch mit KI-Stimme (ANTHROPIC_API_KEY), für Erwähnungen. Nicht
+//                        privilegiert: den Inhalt von Nachrichten, die den Bot erwähnen,
+//                        liefert Discord auch ohne Message Content Intent.
 //
 // Partials: Reactions treffen auch Nachrichten, die nicht im Cache liegen (z.B. die
 // Einschreibungs-Nachricht nach einem Neustart). Ohne Partials würde Discord solche
@@ -148,7 +179,8 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessageReactions,
     GatewayIntentBits.GuildMembers,
-    ...(bridgeAvailable ? [GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] : []),
+    ...(bridgeAvailable || aiAvailable ? [GatewayIntentBits.GuildMessages] : []),
+    ...(bridgeAvailable ? [GatewayIntentBits.MessageContent] : []),
   ],
   partials: [Partials.Message, Partials.Reaction, Partials.User],
 });
@@ -408,6 +440,60 @@ if (bridge) {
   client.on('messageDelete', (message) => bridge.handleDiscordDelete(message));
 }
 
+// --- KI-Stimme: Antwort auf @Erwähnung ---
+
+/**
+ * Text der Nachricht ohne die Erwähnung des Bots; andere Erwähnungen, Kanäle,
+ * Rollen und Custom-Emojis werden zu lesbaren Namen (@Lena, #allgemein, :hype:).
+ */
+function mentionText(message) {
+  const m = message.mentions;
+  return message.content
+    .replace(new RegExp(`<@!?${client.user.id}>`, 'g'), ' ')
+    .replace(/<@!?(\d+)>/g, (_, id) => '@' + (m.members?.get(id)?.displayName ?? m.users.get(id)?.username ?? 'jemand'))
+    .replace(/<@&(\d+)>/g, (_, id) => '@' + (m.roles.get(id)?.name ?? 'Rolle'))
+    .replace(/<#(\d+)>/g, (_, id) => '#' + (m.channels.get(id)?.name ?? 'kanal'))
+    .replace(/<a?:(\w+):\d+>/g, ':$1:');
+}
+
+/** Hat jemand auf eine Nachricht des Bots geantwortet? Dann deren Text als Kontext. */
+async function repliedBotText(message) {
+  if (!message.reference?.messageId) return null;
+  try {
+    const ref = await message.fetchReference();
+    return ref.author?.id === client.user.id ? ref.content : null;
+  } catch { return null; }
+}
+
+async function handleAiMention(message) {
+  if (!ai || !settings.ai.mentionReplies) return;
+  // Nur echte Menschen auf dem Server; Webhooks (auch die der Chat-Brücke) nie.
+  if (!message.guild || message.author?.bot || message.webhookId || message.system) return;
+  // Direkte Erwähnung oder Antwort (mit Ping) auf eine Bot-Nachricht; @everyone und Rollen zählen nicht.
+  if (!client.user || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
+
+  try {
+    await message.channel.sendTyping?.().catch(() => {});
+    const result = await ai.reply({
+      userId: message.author.id,
+      authorName: message.member?.displayName ?? message.author.username,
+      text: mentionText(message).trim(),
+      repliedBotText: await repliedBotText(message),
+    });
+    if (!result.text) {
+      // Limit erreicht: kurze Reaktion statt Schweigen (bei Sperre nach Hass: gar nichts).
+      if (result.flag !== 'sperre') await message.react('⏳').catch(() => {});
+      return;
+    }
+    // Niemand wird gepingt, auch nicht die fragende Person.
+    await message.reply({ content: result.text, allowedMentions: { parse: [], repliedUser: false } });
+  } catch (err) {
+    console.error('[ki] Antwort nicht gesendet:', err.message);
+  }
+}
+
+if (ai) client.on('messageCreate', handleAiMention);
+
 // --- Geburtstagskalender ---
 
 // Slash-Befehl und Panel schreiben beide birthdays.json — nacheinander, damit sich
@@ -462,6 +548,16 @@ function randomGreeting(names) {
   return lastGreeting.replaceAll(BIRTHDAY_PLACEHOLDER, names);
 }
 
+/**
+ * Von der KI geschriebene Gruß-Vorlage mit {user}, oder null (KI aus, Fehler,
+ * Prüfung nicht bestanden) — dann gilt eine Vorlage aus dem Panel.
+ * Es gehen keine Namen, IDs oder Alter an die API.
+ */
+async function aiGreeting(several) {
+  if (!ai || !settings.ai.birthday) return null;
+  return ai.birthdayGreeting({ several, placeholder: BIRTHDAY_PLACEHOLDER, maxLength: BIRTHDAY_MESSAGE_MAX });
+}
+
 /** Zufälliges GIF als Embed (oder keins, wenn die Liste leer ist). */
 function randomGifEmbeds() {
   lastGif = pickRandom(settings.birthday.gifs, lastGif);
@@ -513,7 +609,7 @@ async function announceBirthdays(days) {
     if (belated) {
       lines.push(`🎈 Nachträglich alles Gute an ${names} (Geburtstag am ${formatDate(toDateString(date.getMonth() + 1, date.getDate()))})!`);
     } else {
-      lines.push(randomGreeting(names));
+      lines.push((await aiGreeting(present.length > 1))?.replaceAll(BIRTHDAY_PLACEHOLDER, names) ?? randomGreeting(names));
     }
   }
   if (!lines.length) return;
@@ -664,7 +760,8 @@ function setBirthdaySettings(data) {
 /** Probe-Nachricht in den Geburtstags-Kanal (Rechte prüfen): zufälliger Gruß + GIF. Pingt niemanden. */
 async function testBirthdayPost() {
   const channel = await fetchBirthdayChannel();
-  const content = '🧪 Testnachricht des Geburtstagskalenders:\n' + randomGreeting('**Testperson**');
+  const greeting = (await aiGreeting(false))?.replaceAll(BIRTHDAY_PLACEHOLDER, '**Testperson**') ?? randomGreeting('**Testperson**');
+  const content = '🧪 Testnachricht des Geburtstagskalenders:\n' + greeting;
   await channel.send({ content, embeds: randomGifEmbeds(), allowedMentions: { parse: [] } });
   return { channel: channel.name ?? channel.id };
 }
@@ -716,6 +813,72 @@ async function postBirthdayPrompt(channelId) {
   });
   console.log(`[geburtstag] Eintrage-Nachricht ${msg.id} in #${channel.name ?? channel.id} gepostet`);
   return { channel: channel.name ?? channel.id, messageId: msg.id };
+}
+
+// --- KI-Stimme: Panel ---
+
+/** Alles, was das Panel-Modul "KI-Stimme" anzeigt. */
+function getAiState() {
+  return {
+    available: aiAvailable,
+    model: aiModel,
+    settings: settings.ai,
+    effectiveName: aiName(),
+    wordList: aiWordList.getText(),
+    limits: AI_LIMITS,
+    maxInput: AI_MAX_INPUT,
+    status: ai ? ai.status() : null,
+  };
+}
+
+/** Einstellungen aus dem Panel streng prüfen und speichern. Wortliste geht in ihre eigene Datei. */
+function setAiSettings(data) {
+  const d = data && typeof data === 'object' ? data : {};
+  const next = { ...settings.ai };
+  for (const key of ['mentionReplies', 'birthday', 'live']) {
+    if (d[key] !== undefined) next[key] = d[key] === true;
+  }
+  if (d.name !== undefined) {
+    const name = String(d.name ?? '').trim();
+    if (name.length > AI_LIMITS.name) throw httpError(400, `Name: höchstens ${AI_LIMITS.name} Zeichen`);
+    next.name = name;
+  }
+  if (d.persona !== undefined) {
+    const persona = String(d.persona ?? '');
+    if (persona.length > AI_LIMITS.persona) throw httpError(400, `Persönlichkeit: höchstens ${AI_LIMITS.persona} Zeichen`);
+    next.persona = cleanPersona(persona);
+  }
+  for (const key of ['perMinute', 'cooldownSeconds', 'dailyLimit']) {
+    if (d[key] === undefined) continue;
+    const n = Number(d[key]);
+    const [min, max] = AI_LIMITS[key];
+    if (!Number.isInteger(n) || n < min || n > max) throw httpError(400, `${key} muss eine ganze Zahl von ${min} bis ${max} sein`);
+    next[key] = n;
+  }
+  if (d.replies !== undefined) {
+    const replies = {};
+    for (const kind of REPLY_KINDS) {
+      const raw = d.replies?.[kind];
+      const lines = (Array.isArray(raw) ? raw : String(raw ?? '').split('\n')).map((l) => String(l).trim()).filter(Boolean);
+      if (lines.some((l) => l.length > AI_LIMITS.reply)) throw httpError(400, `Eine Antwort ist länger als ${AI_LIMITS.reply} Zeichen`);
+      if (lines.length > AI_LIMITS.replies) throw httpError(400, `Höchstens ${AI_LIMITS.replies} Varianten pro Art`);
+      replies[kind] = lines;
+    }
+    next.replies = replies;
+  }
+  if (d.wordList !== undefined) {
+    try { aiWordList.setText(String(d.wordList ?? '')); } catch (err) { throw httpError(400, `Wortliste: ${err.message}`); }
+  }
+  settings = saveSettings(SETTINGS_FILE, { ...settings, ai: normalizeAiSettings(next) });
+  return settings.ai;
+}
+
+/** Probefrage aus dem Panel: kompletter Ablauf mit allen Filtern, postet nichts. */
+async function testAi(text) {
+  if (!ai) throw httpError(503, 'KI ist nicht eingerichtet (ANTHROPIC_API_KEY fehlt)');
+  const t = String(text ?? '').trim();
+  if (!t) throw httpError(400, 'Bitte eine Testnachricht eingeben');
+  return ai.reply({ userId: 'panel', authorName: 'Panel-Test', text: t, bypassUserLimit: true });
 }
 
 // --- Slash-Befehle ---
@@ -911,13 +1074,18 @@ app.post('/notify', async (req, res) => {
     }
 
     const { content, allowedMentions } = buildMention();
+    // KI-Satz (höchstens ~4 s, sonst/bei Fehler der feste Text). Ein {streamer}
+    // darin wird von buildLiveEmbed ersetzt, sonst bleibt der Satz wie er ist.
+    const liveText = ai && settings.ai.live
+      ? await ai.liveLine({ streamer, title, game }).catch(() => null)
+      : null;
     const button = new ActionRowBuilder().addComponents(
       new ButtonBuilder().setLabel(LIVE_BUTTON_LABEL || 'Zum Stream').setStyle(ButtonStyle.Link).setURL(url),
     );
 
     const msg = await channel.send({
       content,
-      embeds: [buildLiveEmbed({ streamer, title, game, thumbnailUrl, profileImageUrl, url }, { color: ACCENT_COLOR, text: LIVE_EMBED_TEXT })],
+      embeds: [buildLiveEmbed({ streamer, title, game, thumbnailUrl, profileImageUrl, url }, { color: ACCENT_COLOR, text: liveText || LIVE_EMBED_TEXT })],
       components: [button],
       allowedMentions,
     });
@@ -979,6 +1147,9 @@ if (ADMIN_PASSWORD) {
         lastRun: settings.birthday.lastRun || null,
         ...birthdayScheduler.status(),
       },
+      ai: ai
+        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live'].filter((k) => settings.ai[k]), ...ai.status().usage }
+        : { available: false },
     }),
     getCommands: () => textCommands,
     codeCommands: CODE_COMMANDS,
@@ -1013,6 +1184,11 @@ if (ADMIN_PASSWORD) {
       testPost: testBirthdayPost,
       postPrompt: postBirthdayPrompt,
     },
+    ai: {
+      getState: getAiState,
+      setSettings: setAiSettings,
+      test: testAi,
+    },
   });
   adminApp.listen(Number(ADMIN_PORT), () => {
     console.log(`[admin] Panel lauscht auf Port ${ADMIN_PORT}`);
@@ -1031,6 +1207,9 @@ client.once('clientReady', async () => {
   // den nächsten Lauf. Ohne Kanal bleibt der Kalender still (nur Einträge).
   if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
   birthdayScheduler.start();
+  console.log(ai
+    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
+    : '[ki] aus — ANTHROPIC_API_KEY fehlt');
 });
 
 // Nach einem Discord-Reconnect die Brücke ggf. wieder anwerfen.

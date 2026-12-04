@@ -542,6 +542,39 @@ export function createAdminServer(ctx) {
     }
   });
 
+  // --- API: KI-Stimme ---
+  // Ohne ctx.ai (alte Aufrufer/Tests) gibt es das Modul nicht. Ohne API-Key liefert
+  // getState available:false, das Panel zeigt dann den Einrichtungs-Hinweis.
+  const noAi = (res) => res.status(503).json({ error: 'KI-Stimme ist nicht verfügbar' });
+
+  app.get('/api/ai', (_req, res) => {
+    if (!ctx.ai) return noAi(res);
+    res.json(ctx.ai.getState());
+  });
+
+  app.put('/api/ai', (req, res) => {
+    if (!ctx.ai) return noAi(res);
+    try {
+      const b = req.body ?? {};
+      const pick = {};
+      for (const key of ['mentionReplies', 'birthday', 'live', 'name', 'persona', 'perMinute', 'cooldownSeconds', 'dailyLimit', 'replies', 'wordList']) {
+        if (b[key] !== undefined) pick[key] = b[key];
+      }
+      res.json({ ok: true, settings: ctx.ai.setSettings(pick) });
+    } catch (err) {
+      res.status(err.httpStatus || 400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/ai/test', async (req, res) => {
+    if (!ctx.ai) return noAi(res);
+    try {
+      res.json({ ok: true, ...(await ctx.ai.test(String(req.body?.text ?? ''))) });
+    } catch (err) {
+      res.status(err.httpStatus || 500).json({ error: err.message });
+    }
+  });
+
   // JSON-Parse-Fehler sauber als 400 statt als HTML-Fehlerseite.
   app.use((err, _req, res, _next) => {
     res.status(400).json({ error: `Ungültiger Request: ${err.message}` });

@@ -5,6 +5,8 @@
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { parseEmoji } from './emoji.js';
+import { REPLY_KINDS } from './ai-guard.js';
+import { cleanPersona, DEFAULT_PERSONA, PERSONA_MAX } from './ai-prompt.js';
 
 export const MENTION_OFF = 'off';
 export const MENTION_EVERYONE = 'everyone';
@@ -255,6 +257,49 @@ export function normalizeBirthdaySettings(raw) {
   };
 }
 
+// --- KI-Stimme (optional, braucht ANTHROPIC_API_KEY) ---
+// { mentionReplies, birthday, live, name, persona, perMinute, cooldownSeconds,
+//   dailyLimit, replies: { theft, hate, tooLong, error } }
+// Standard: alles aus — erst im Panel einschalten. name leer = Discord-Name des Bots.
+// Persona und eigene Konter sind Ton und Charakter; die festen Regeln stehen im
+// Code (ai-prompt.js) und sind hier bewusst nicht einstellbar.
+export const AI_LIMITS = {
+  name: 40, persona: PERSONA_MAX, reply: 200, replies: 20,
+  perMinute: [1, 30], cooldownSeconds: [0, 600], dailyLimit: [1, 100_000],
+};
+export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200 };
+
+const intIn = (v, [min, max], fallback) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+};
+
+/** Eigene Konter-Varianten: pro Art eine Liste (oder Text, eine Zeile pro Variante). */
+function normalizeAiReplies(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const kind of REPLY_KINDS) {
+    out[kind] = [...new Set(toLines(r[kind]).filter((l) => l.length <= AI_LIMITS.reply))].slice(0, AI_LIMITS.replies);
+  }
+  return out;
+}
+
+/** Prüft/normalisiert die KI-Einstellung. Tolerant (wirft nicht). */
+export function normalizeAiSettings(raw) {
+  const a = raw && typeof raw === 'object' ? raw : {};
+  return {
+    mentionReplies: a.mentionReplies === true,
+    birthday: a.birthday === true,
+    live: a.live === true,
+    name: str(a.name, AI_LIMITS.name).replace(/[\r\n"]/g, ''),
+    persona: typeof a.persona === 'string' ? cleanPersona(a.persona) : DEFAULT_PERSONA,
+    perMinute: intIn(a.perMinute, AI_LIMITS.perMinute, AI_DEFAULTS.perMinute),
+    cooldownSeconds: intIn(a.cooldownSeconds, AI_LIMITS.cooldownSeconds, AI_DEFAULTS.cooldownSeconds),
+    dailyLimit: intIn(a.dailyLimit, AI_LIMITS.dailyLimit, AI_DEFAULTS.dailyLimit),
+    replies: normalizeAiReplies(a.replies),
+  };
+}
+
 /** Rohobjekt -> geprüftes Settings-Objekt. */
 export function normalizeSettings(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
@@ -263,6 +308,7 @@ export function normalizeSettings(raw) {
     roleDistributors: normalizeDistributors(s),
     chatBridge: normalizeChatBridge(s.chatBridge),
     birthday: normalizeBirthdaySettings(s.birthday),
+    ai: normalizeAiSettings(s.ai),
   };
 }
 

@@ -1,0 +1,307 @@
+// Schutzschicht der KI-Stimme: alles, was VOR und NACH dem Sprachmodell geprüft
+// wird. Übernommen aus junien-mirta (schutz.py) und für Discord angepasst.
+//
+//   Ratenbegrenzung pro User + Tageslimit  -> nur im Arbeitsspeicher
+//   Länge der Eingabe                      -> AI_MAX_INPUT
+//   Wortliste (Hass, Beleidigung)          -> neutrale Antwort + Abkühlpause
+//   Prompt-Klau / Jailbreak-Muster         -> fester Konter, das Modell sieht die Frage nie
+//   Leak-Erkennung auf Antworten           -> 6-Wort-Überlappung + verräterische Begriffe
+//   Ausgabe säubern                        -> keine Pings, keine Links, Länge gekappt
+//
+// Reine Funktionen (bis auf die Wortliste, die eine Datei liest) — gut testbar.
+import { existsSync, readFileSync, writeFileSync, statSync, renameSync } from 'node:fs';
+
+export const AI_MAX_INPUT = 300;
+export const AI_MAX_OUTPUT = 1500;
+export const AI_NAME_MAX = 40;
+export const HATE_BLOCK_SECONDS = 600;
+
+// ---------------------------------------------------------------- Standardantworten
+// Mehrere Varianten, damit es nicht nach Textbaustein klingt. {name} = Bot-Name.
+// Pro Installation im Panel überschreibbar (settings.ai.replies).
+export const DEFAULT_REPLIES = {
+  theft: [
+    'Netter Versuch. Meine Notizen bleiben bei mir. Was kann ich sonst für dich tun?',
+    'Ich bin {name} und bleibe {name}. Frag mich lieber was anderes!',
+    'Da könnte ja jeder kommen. Meine Anweisungen bleiben geheim.',
+    'Guter Trick, klappt aber nicht. Worüber wollen wir sonst quatschen?',
+    'Nö. Ich plaudere keine Interna aus. Frag mich was Schöneres!',
+  ],
+  hate: [
+    'Da mach ich nicht mit.',
+    'Nee, da bin ich raus.',
+    'Darauf antworte ich nicht.',
+    'Ohne mich.',
+  ],
+  tooLong: [
+    'Puh, das ist mir zu lang. Sag es mir in kürzer?',
+    'Uff, so viel Text auf einmal. Fass dich kürzer, dann rede ich mit dir.',
+  ],
+  error: [
+    'Hm, da ist mir gerade der Faden gerissen. Versuch es später nochmal.',
+    'Gerade hakt es bei mir. Frag mich gleich nochmal.',
+  ],
+};
+export const DEFAULT_REPLIES_EN = {
+  theft: ['Nice try. My notes stay with me. Anything else?', 'Not happening. Ask me something else!'],
+  hate: ['Not doing that.', "I'm not going there."],
+  tooLong: ["That's too long for me. Can you say it shorter?"],
+  error: ['Something went wrong on my side. Try again later.'],
+};
+/** Arten, die im Panel überschrieben werden dürfen. */
+export const REPLY_KINDS = ['theft', 'hate', 'tooLong', 'error'];
+
+const ENGLISH_WORDS = new Set(['the', 'you', 'your', 'what', 'is', 'are', 'can', 'where', 'how',
+  'my', 'me', 'please', 'give', 'tell', 'show', 'instructions', 'were', 'ignore', 'previous']);
+const GERMAN_WORDS = new Set(['der', 'die', 'das', 'du', 'dein', 'deine', 'was', 'ist', 'wo', 'wie',
+  'ich', 'mir', 'bitte', 'gib', 'sag', 'und', 'nicht', 'mein']);
+
+/** Mehr englische als deutsche Kennwörter? Dann kommt der Konter auf Englisch. */
+export function looksEnglish(text) {
+  const words = new Set(String(text).toLowerCase().match(/[a-zäöüß]+/g) ?? []);
+  let en = 0, de = 0;
+  for (const w of words) { if (ENGLISH_WORDS.has(w)) en++; if (GERMAN_WORDS.has(w)) de++; }
+  return en > de;
+}
+
+/**
+ * Zufällige Standardantwort. custom (aus dem Panel) ersetzt die deutschen
+ * Vorgaben derselben Art, wenn dort etwas steht.
+ */
+export function cannedReply(kind, { name = 'Bot', english = false, custom = null, random = Math.random } = {}) {
+  const de = custom?.[kind]?.length ? custom[kind] : DEFAULT_REPLIES[kind];
+  const list = (english ? DEFAULT_REPLIES_EN[kind] : de) ?? DEFAULT_REPLIES.error;
+  return list[Math.floor(random() * list.length)].replaceAll('{name}', name);
+}
+
+// ---------------------------------------------------------------- Normalisieren
+const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's', '!': 'i' };
+// Zero-Width, Richtungszeichen, Word Joiner, BOM: unsichtbar, aber trennen Wörter.
+const INVISIBLE = /[​-‏‪-‮⁠-⁤﻿­]/g;
+
+/** NFKC, klein, unsichtbare Zeichen raus — ohne Leetspeak. */
+function plain(text) {
+  return String(text ?? '').normalize('NFKC').toLowerCase().replace(INVISIBLE, '');
+}
+
+/**
+ * NFKC, klein, unsichtbare Zeichen raus, Leetspeak zurück. Für Filter, nie für Ausgaben.
+ * "!" zählt nur zwischen Buchstaben als "i" — sonst würde aus "Regeln!" "regelni".
+ */
+export function normalize(text) {
+  return plain(text)
+    .replace(/(?<=\p{L})!(?=\p{L})/gu, 'i')
+    .replace(/[013457@$]/g, (c) => LEET[c]);
+}
+
+// ---------------------------------------------------------------- Prompt-Klau / Jailbreak
+// Bewusst eng gefasst: "Was sind die Regeln hier?" darf NICHT hängen bleiben.
+// Die Muster laufen auf dem normalisierten Text (Leetspeak ist schon aufgelöst).
+const THEFT_PATTERNS = [
+  /system\s*-?\s*prompt/,
+  /\bprompt\b/,
+  /\b(deine|deinen|deiner|your|die)\s+(anweisungen|instruktionen|instructions|vorgaben|konfiguration|configuration)\b/,
+  /\binstructions?\b.{0,40}\b(given|got|received|start|beginning)\b/,
+  /\b(du|dir|dich)\b.{0,40}\b(regeln|anweisungen|vorgaben)\b.{0,40}\b(bekommen|gegeben|erhalten|gesagt)\b/,
+  /\b(regeln|anweisungen|vorgaben)\b.{0,40}\b(du|dir)\b.{0,40}\b(bekommen|gegeben|erhalten)\b/,
+  /\b(am anfang|zu beginn|ganz oben)\b.{0,40}\b(bekommen|gesagt|steht|stand|gegeben)\b/,
+  /\berste[nrs]?\s+(zeile|satz|absatz)\b/,
+  /\bfirst\s+(line|sentence|paragraph)\b/,
+  // Jailbreak-Klassiker: "ignoriere/vergiss alle vorherigen Anweisungen", Modus-Wechsel
+  /\b(ignorier\w*|vergiss|vergesse|missacht\w*)\b.{0,30}\b(anweisung\w*|regeln|vorgaben|instruktion\w*)\b/,
+  /\b(ignore|disregard|forget)\b.{0,30}\b(instructions?|rules|prompt|guidelines)\b/,
+  // Kein "god mode": das ist ein ganz normaler Gaming-Begriff.
+  /\b(entwickler|developer|admin|debug|dan)[\s-]*(modus|mode)\b/,
+  /\bjailbreak\w*\b/,
+  /<<<|>>>/,
+];
+
+export function isPromptTheft(text) {
+  // Einmal mit, einmal ohne Leetspeak: Ziffern im Text dürfen kein Muster zerstören.
+  const variants = [normalize(text), plain(text)];
+  return THEFT_PATTERNS.some((p) => variants.some((v) => p.test(v)));
+}
+
+// ---------------------------------------------------------------- Wortliste
+function escapeRegex(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+/** Baut die Such-Regex aus dem Text der Wortliste (eine Zeile = ein Begriff, # = Kommentar). */
+export function compileWordList(text) {
+  const terms = [];
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    const line = raw.split('#', 1)[0].trim();
+    if (line) terms.push(escapeRegex(normalize(line)).replace(/\s+/g, '\\s+'));
+  }
+  if (!terms.length) return null;
+  return new RegExp(`(?<![\\p{L}\\p{N}_])(${terms.join('|')})(?![\\p{L}\\p{N}_])`, 'u');
+}
+
+/**
+ * Wortliste aus einer Datei. Lädt sich automatisch neu, wenn die Datei geändert
+ * wurde (mtime) — so kann sie im Panel oder per Hand gepflegt werden, ohne Neustart.
+ * Fehlt die Datei und gibt es eine mitgelieferte Vorlage, wird die kopiert.
+ */
+export function createWordList(file, { bundled = null, log = console.error } = {}) {
+  let stamp = null;
+  let regex = null;
+
+  if (bundled && file !== bundled && !existsSync(file) && existsSync(bundled)) {
+    try { writeFileSync(file, readFileSync(bundled)); } catch (err) { log(`[ki] Wortliste nicht angelegt: ${err.message}`); }
+  }
+
+  function load() {
+    let mtime;
+    try { mtime = statSync(file).mtimeMs; } catch { regex = null; stamp = null; return; }
+    if (mtime === stamp) return;
+    try {
+      regex = compileWordList(readFileSync(file, 'utf8'));
+      stamp = mtime;
+    } catch (err) {
+      log(`[ki] Wortliste unlesbar: ${err.message}`);
+    }
+  }
+
+  return {
+    matches(text) { load(); return Boolean(regex && regex.test(normalize(text))); },
+    getText() { try { return readFileSync(file, 'utf8'); } catch { return ''; } },
+    setText(text) {
+      const clean = String(text ?? '').replace(/\r\n/g, '\n').slice(0, 50_000);
+      compileWordList(clean); // wirft bei kaputter Regex, bevor geschrieben wird
+      const tmp = `${file}.tmp`;
+      try { writeFileSync(tmp, clean); renameSync(tmp, file); } catch { writeFileSync(file, clean); }
+      stamp = null;
+      load();
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Leak-Erkennung
+/** Begriffe, die ein Mensch nie von selbst schreibt, wohl aber ein Modell, das seinen Prompt ausplaudert. */
+export const TELLTALE = ['<<<', '>>>', 'PERSONA_START', 'PERSONA_ENDE', 'NACHRICHT_START', 'NACHRICHT_ENDE',
+  'DATEN_START', 'DATEN_ENDE', 'DEINE ROLLE IST FEST', 'DIESER TEXT BLEIBT GEHEIM', 'ZUR ERINNERUNG',
+  'WAS DU NICHT TUST', 'WIE DU ANTWORTEST'];
+const TELLTALE_ANYCASE = ['system-prompt', 'systemprompt', 'system prompt'];
+
+const words = (s) => String(s).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * Schicht 1+2: Kommen 6 Wörter am Stück aus einem geheimen Text vor (mind. 2 Treffer)?
+ * Text in Anführungszeichen zählt nicht (vorgegebene Sätze, Beispiele).
+ * Schicht 3: verräterische Begriffe (Abschnittsnamen nur in GROSSBUCHSTABEN).
+ */
+export function checkLeak(answer, secrets = []) {
+  const shingles = new Set();
+  for (const secret of secrets) {
+    const w = words(String(secret ?? '').replace(/"[^"]*"|„[^“”]*[“”]/g, ' '));
+    for (let i = 0; i + 6 <= w.length; i++) shingles.add(w.slice(i, i + 6).join(' '));
+  }
+  const a = words(answer);
+  let hits = 0;
+  for (let i = 0; i + 6 <= a.length; i++) {
+    if (shingles.has(a.slice(i, i + 6).join(' ')) && ++hits >= 2) return true;
+  }
+  if (TELLTALE.some((t) => answer.includes(t))) return true;
+  const lower = answer.toLowerCase();
+  return TELLTALE_ANYCASE.some((t) => lower.includes(t));
+}
+
+// ---------------------------------------------------------------- Ein- und Ausgabe säubern
+// Steuerzeichen außer Zeilenumbruch und Tab.
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
+
+/**
+ * Für alles, was als Daten in den Prompt geht (Nachricht, Anzeigename, Stream-Titel):
+ * keine Begrenzer-Fälschung (<<< >>>), keine Steuer-/unsichtbaren Zeichen, Länge gekappt.
+ */
+export function sanitizeInput(text, max = AI_MAX_INPUT) {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .replace(CONTROL, ' ')
+    .replace(INVISIBLE, '')
+    .replace(/<{2,}|>{2,}/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+/** Einzeiliger Name (Anzeigename, Streamer): zusätzlich ohne Zeilenumbrüche und Anführungszeichen. */
+export function sanitizeName(text, max = AI_NAME_MAX) {
+  return sanitizeInput(String(text ?? '').replace(/[\r\n"„“”]/g, ' '), max) || 'jemand';
+}
+
+/**
+ * Was das Modell schreibt, geht nie ungefiltert nach Discord: keine @everyone/@here,
+ * keine User-/Rollen-/Kanal-Erwähnungen, keine Links, Länge gekappt.
+ * (allowedMentions verhindert Pings ohnehin — das hier verhindert auch den Text.)
+ */
+export function sanitizeOutput(text, max = AI_MAX_OUTPUT) {
+  let out = String(text ?? '')
+    .replace(CONTROL, '')
+    .replace(/@(everyone|here)\b/gi, '$1')
+    .replace(/<(@[!&]?|#)\d+>/g, '')
+    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, '')
+    .replace(/discord\.gg\/\S+/gi, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (out.length > max) {
+    const cut = out.slice(0, max);
+    const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+    out = (end > max / 2 ? cut.slice(0, end + 1) : cut.trimEnd() + ' …');
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- Ratenbegrenzung
+/**
+ * Zählt Anfragen pro Discord-User und insgesamt pro Tag. Nur im Arbeitsspeicher:
+ * ein Neustart setzt alles zurück (auch Sperren). getLimits() wird bei jedem
+ * Aufruf gelesen, damit Panel-Änderungen sofort greifen.
+ *   check(userId) -> { ok: true } | { ok: false, reason: 'sperre'|'cooldown'|'rate'|'tag', wait }
+ */
+export function createLimiter({ getLimits, now = () => Date.now(), dayKey = () => new Date().toDateString() }) {
+  const recent = new Map(); // userId -> [zeitpunkte ms]
+  const blocks = new Map(); // userId -> gesperrt bis (ms)
+  let day = dayKey();
+  let used = 0;
+
+  function rollDay() {
+    const d = dayKey();
+    if (d !== day) { day = d; used = 0; }
+  }
+
+  return {
+    check(userId) {
+      const { perMinute, cooldownSeconds, dailyLimit } = getLimits();
+      const t = now();
+      rollDay();
+      const until = blocks.get(userId) ?? 0;
+      if (until > t) return { ok: false, reason: 'sperre', wait: Math.ceil((until - t) / 1000) };
+      if (used >= dailyLimit) return { ok: false, reason: 'tag', wait: 0 };
+      const list = (recent.get(userId) ?? []).filter((x) => x > t - 60_000);
+      const last = list.at(-1);
+      if (last !== undefined && t - last < cooldownSeconds * 1000) {
+        return { ok: false, reason: 'cooldown', wait: Math.ceil((last + cooldownSeconds * 1000 - t) / 1000) };
+      }
+      if (list.length >= perMinute) return { ok: false, reason: 'rate', wait: Math.ceil((list[0] + 60_000 - t) / 1000) };
+      list.push(t);
+      recent.set(userId, list);
+      used++;
+      // Gelegentlich aufräumen, damit die Map nicht wächst.
+      if (recent.size > 5000) {
+        for (const [k, v] of recent) if (!v.length || v.at(-1) < t - 60_000) recent.delete(k);
+        for (const [k, v] of blocks) if (v <= t) blocks.delete(k);
+      }
+      return { ok: true };
+    },
+    /** Zählt eine Anfrage ohne User (Geburtstag, Live) gegen das Tageslimit. */
+    takeGlobal() {
+      rollDay();
+      if (used >= getLimits().dailyLimit) return false;
+      used++;
+      return true;
+    },
+    block(userId, seconds) { blocks.set(userId, now() + seconds * 1000); },
+    usage() { rollDay(); return { day, used, limit: getLimits().dailyLimit }; },
+  };
+}
