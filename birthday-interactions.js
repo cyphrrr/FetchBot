@@ -5,19 +5,26 @@
 //   - /geburtstag oder Knopf der Eintrage-Nachricht
 //       noch nichts eingetragen -> direkt das Formular
 //       schon eingetragen       -> Übersicht mit "Ändern" / "Entfernen"
-//   - Formular: ein Freitextfeld, das fast jede Schreibweise versteht; die Antwort
-//     nennt das Datum ausgeschrieben, damit Vertipper auffallen.
+//   - Formular: Tag als Zahl, Monat als Auswahlliste, Jahr freiwillig. Discord
+//     erlaubt in einer Auswahlliste höchstens 25 Einträge — für 31 Tage oder ~100
+//     Jahre reicht das nicht, deshalb sind Tag und Jahr kurze Zahlenfelder. Die
+//     Antwort nennt das Datum ausgeschrieben, damit Vertipper auffallen.
 // Alle Antworten sind ephemer (nur für die Person selbst sichtbar).
 //
 // Speicherung kommt von außen (deps), damit sich das ohne Discord testen lässt.
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, MessageFlags,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle,
+  StringSelectMenuBuilder, StringSelectMenuOptionBuilder, MessageFlags,
 } from 'discord.js';
-import { parseBirthdayInput, toInputString, formatDate } from './birthdays.js';
+import {
+  formatDate, parseDateString, parseDayInput, parseYearInput, validateBirthday, MONTH_NAMES,
+} from './birthdays.js';
+
+/** Feld-IDs innerhalb des Formulars. */
+export const BD_FIELD = { day: 'tag', month: 'monat', year: 'jahr' };
 
 export const BD_ID = {
   modal: 'geburtstag:modal',
-  input: 'datum',
   edit: 'geburtstag:edit',
   remove: 'geburtstag:remove',
   // Knopf der öffentlichen Eintrage-Nachricht. Läuft über die customId, nicht über
@@ -30,26 +37,63 @@ export const BIRTHDAY_COMMAND = {
   description: 'Geburtstag eintragen, ändern oder löschen — öffnet ein kurzes Formular',
 };
 
-/** Das Formular; mit vorhandenem Datum ("MM-DD" oder null) vorausgefüllt. */
-export function buildBirthdayModal(currentDate) {
-  const input = new TextInputBuilder()
-    .setCustomId(BD_ID.input)
+/** Das Formular; mit vorhandenem Eintrag ({ date: "MM-DD", year? } oder null) vorausgefüllt. */
+export function buildBirthdayModal(entry) {
+  const current = parseDateString(entry?.date);
+
+  const day = new TextInputBuilder()
+    .setCustomId(BD_FIELD.day)
     .setStyle(TextInputStyle.Short)
     .setRequired(true)
-    .setMinLength(3)
-    .setMaxLength(20)
-    .setPlaceholder('z.B. 24.12. oder 2. August');
-  if (currentDate) input.setValue(toInputString(currentDate));
+    .setMinLength(1)
+    .setMaxLength(3)
+    .setPlaceholder('z.B. 24');
+  if (current) day.setValue(String(current.day));
+
+  const month = new StringSelectMenuBuilder()
+    .setCustomId(BD_FIELD.month)
+    .setPlaceholder('Monat auswählen')
+    .setRequired(true)
+    .setMinValues(1)
+    .setMaxValues(1)
+    .addOptions(MONTH_NAMES.map((name, i) => new StringSelectMenuOptionBuilder()
+      .setLabel(name)
+      .setValue(String(i + 1))
+      .setDefault(current?.month === i + 1)));
+
+  const year = new TextInputBuilder()
+    .setCustomId(BD_FIELD.year)
+    .setStyle(TextInputStyle.Short)
+    .setRequired(false)
+    .setMaxLength(4)
+    .setPlaceholder('z.B. 1990 — oder leer lassen');
+  if (Number.isInteger(entry?.year)) year.setValue(String(entry.year));
 
   return new ModalBuilder()
     .setCustomId(BD_ID.modal)
     .setTitle('🎂 Dein Geburtstag')
     .addLabelComponents(
+      new LabelBuilder().setLabel('Tag').setDescription('Nur die Zahl, z.B. 24').setTextInputComponent(day),
+      new LabelBuilder().setLabel('Monat').setStringSelectMenuComponent(month),
       new LabelBuilder()
-        .setLabel('Tag und Monat')
-        .setDescription('Nur Tag + Monat, kein Jahr. Z.B. 24.12. — die Reihenfolge ist immer Tag, dann Monat.')
-        .setTextInputComponent(input),
+        .setLabel('Jahr (freiwillig)')
+        .setDescription('Wenn du es angibst, steht dein Alter im Glückwunsch.')
+        .setTextInputComponent(year),
     );
+}
+
+/** Formularwerte lesen und prüfen -> { month, day, year } oder { error }. */
+export function readBirthdayFields(userId, fields, now = new Date()) {
+  const day = parseDayInput(fields.getTextInputValue(BD_FIELD.day));
+  if (day.error) return day;
+  const month = Number(fields.getStringSelectValues(BD_FIELD.month)?.[0]);
+  let rawYear = '';
+  try { rawYear = fields.getTextInputValue(BD_FIELD.year) ?? ''; } catch { /* leeres freiwilliges Feld */ }
+  const year = parseYearInput(rawYear, now);
+  if (year.error) return year;
+  const value = { month, day: day.day, year: year.year };
+  const problem = validateBirthday(userId, value, now);
+  return problem ? { error: problem } : value;
 }
 
 /** Knopfzeile: "Ändern" (bzw. anders beschriftet) + optional "Entfernen". */
@@ -74,35 +118,34 @@ const ephemeral = (content, components = []) => ({ content, components, flags: M
 
 /**
  * deps:
- *   getBirthday(userId)          — { date: "MM-DD" } | undefined
- *   setBirthday(userId, {month, day}) — async, gibt { date }
+ *   getBirthday(userId)          — { date: "MM-DD", year? } | undefined
+ *   setBirthday(userId, {month, day, year}) — async, gibt { date, year? }
  *   deleteBirthday(userId)       — async, wirft { httpStatus: 404 }, wenn nichts da
  *   isAnnouncing()               — true, wenn ein Glückwunsch-Kanal gesetzt ist
  *   log(msg)                     — Fehlerausgabe
  * Gibt handle(interaction) zurück: true, wenn die Interaktion uns gehörte.
  */
 export function createBirthdayInteractions({ getBirthday, setBirthday, deleteBirthday, isAnnouncing, log = console.error }) {
-  const modalFor = (userId) => buildBirthdayModal(getBirthday(userId)?.date ?? null);
+  const modalFor = (userId) => buildBirthdayModal(getBirthday(userId) ?? null);
 
   /** Einstieg: ohne Eintrag direkt das Formular, mit Eintrag die Übersicht. */
   async function start(interaction) {
     const entry = getBirthday(interaction.user.id);
     if (!entry) return interaction.showModal(modalFor(interaction.user.id));
     return interaction.reply(ephemeral(
-      `🎂 Eingetragen ist: **${formatDate(entry.date)}**. Ich gratuliere dir an deinem Tag!`,
+      `🎂 Eingetragen ist: **${formatDate(entry.date, entry.year)}**. Ich gratuliere dir an deinem Tag!`,
       birthdayButtons({ withRemove: true }),
     ));
   }
 
-  /** Formular abgeschickt: Eingabe deuten, speichern, ausgeschrieben bestätigen. */
+  /** Formular abgeschickt: prüfen, speichern, ausgeschrieben bestätigen. */
   async function submit(interaction) {
-    const parsed = parseBirthdayInput(interaction.fields.getTextInputValue(BD_ID.input));
+    const parsed = readBirthdayFields(interaction.user.id, interaction.fields);
     if (parsed.error) {
       return interaction.reply(ephemeral(`❌ ${parsed.error}`, birthdayButtons({ withRemove: false, editLabel: 'Nochmal eingeben' })));
     }
-    const { date } = await setBirthday(interaction.user.id, parsed);
-    const lines = [`🎂 Gespeichert: **${formatDate(date)}**. Ich gratuliere dir an deinem Tag!`];
-    if (parsed.hadYear) lines.push('_(Das Jahr speichere ich nicht — nur Tag und Monat.)_');
+    const { date, year } = await setBirthday(interaction.user.id, parsed);
+    const lines = [`🎂 Gespeichert: **${formatDate(date, year)}**. Ich gratuliere dir an deinem Tag!`];
     if (!isAnnouncing()) lines.push('_(Hinweis: Auf diesem Server sind die Glückwünsche noch nicht eingerichtet.)_');
     return interaction.reply(ephemeral(lines.join('\n'), birthdayButtons({ withRemove: true })));
   }

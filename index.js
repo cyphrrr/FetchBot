@@ -12,7 +12,7 @@ import {
   BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX,
 } from './settings.js';
 import {
-  loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey,
+  loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
 import { createBirthdayInteractions, BIRTHDAY_COMMAND, birthdayPromptButton } from './birthday-interactions.js';
 import { createBirthdayScheduler } from './birthday-schedule.js';
@@ -486,9 +486,14 @@ async function announceBirthdays(days) {
     }
     if (!present.length) continue;
     pinged.push(...present);
-    const names = joinNames(present.map((id) => `<@${id}>`));
+    const date = parseDayKey(day);
+    // Mit freiwillig angegebenem Jahr kommt das Alter dazu: "<@id> (wird 30)".
+    const names = joinNames(present.map((id) => {
+      const age = ageOn(birthdays[id], date);
+      if (age === null || age < 1) return `<@${id}>`;
+      return belated ? `<@${id}> (ist ${age} geworden)` : `<@${id}> (wird heute ${age})`;
+    }));
     if (belated) {
-      const date = parseDayKey(day);
       lines.push(`🎈 Nachträglich alles Gute an ${names} (Geburtstag am ${formatDate(toDateString(date.getMonth() + 1, date.getDate()))})!`);
     } else {
       lines.push(settings.birthday.message.replaceAll(BIRTHDAY_PLACEHOLDER, names));
@@ -545,6 +550,7 @@ async function getBirthdayState() {
     birthdays: Object.entries(birthdays).map(([userId, e]) => ({
       userId,
       date: e.date,
+      year: e.year ?? null,
       name: byId.get(userId)?.name ?? null, // null = (nicht mehr) auf dem Server
       tag: byId.get(userId)?.tag ?? null,
     })),
@@ -559,17 +565,22 @@ async function getBirthdayState() {
   };
 }
 
-/** Geburtstag setzen (anlegen oder ändern). Wirft 400 bei ungültigem Datum. */
-async function setBirthday(userId, { month, day } = {}) {
+/**
+ * Geburtstag setzen (anlegen oder ändern). Ersetzt den ganzen Eintrag: ohne year
+ * (leer/null) wird ein vorher gespeichertes Jahr entfernt. Wirft 400 bei ungültigen Daten.
+ */
+async function setBirthday(userId, { month, day, year } = {}) {
   const id = String(userId ?? '');
-  const problem = validateBirthday(id, { month, day });
+  const withYear = year !== undefined && year !== null && year !== '';
+  const problem = validateBirthday(id, { month, day, year: withYear ? year : null });
   if (problem) throw httpError(400, problem);
   const date = toDateString(month, day);
+  const y = withYear ? Number(year) : undefined;
   await mutateBirthdays((current) => ({
     ...current,
-    [id]: { date, addedAt: current[id]?.addedAt ?? new Date().toISOString() },
+    [id]: { date, ...(y !== undefined && { year: y }), addedAt: current[id]?.addedAt ?? new Date().toISOString() },
   }));
-  return { userId: id, date };
+  return { userId: id, date, ...(y !== undefined && { year: y }) };
 }
 
 /** Geburtstag löschen. Wirft 404, wenn keiner eingetragen ist. */

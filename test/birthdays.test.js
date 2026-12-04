@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   validateBirthday, loadBirthdays, saveBirthdays, birthdaysOn, pendingDays, nextRunAt,
-  formatDate, dayKey, MAX_BACKFILL_DAYS, parseBirthdayInput, toInputString,
+  formatDate, dayKey, MAX_BACKFILL_DAYS, parseDayInput, parseYearInput, ageOn,
 } from '../birthdays.js';
 import { normalizeBirthdaySettings } from '../settings.js';
 
@@ -128,42 +128,58 @@ test('nextRunAt: heute, wenn die Stunde noch kommt, sonst morgen', () => {
   assert.equal(nextRunAt(new Date(2026, 11, 31, 22), 9).getTime(), new Date(2027, 0, 1, 9).getTime());
 });
 
-test('Formular-Eingabe: alle üblichen Schreibweisen für den 2. August', () => {
-  const inputs = [
-    '02 08', '02.08', '2.8', '2.8.', '02.08.', '2. 8.', '2/8', '2-8', '0208',
-    ' 02.08 ', '2. August', '2 august', '2 Aug', '2.aug', '02. AUGUST',
-  ];
-  for (const input of inputs) {
-    assert.deepEqual(parseBirthdayInput(input), { month: 8, day: 2, hadYear: false }, input);
+const NOW = new Date(2026, 11, 4, 12);
+
+test('Jahr ist freiwillig; wenn angegeben, muss es plausibel sein', () => {
+  assert.equal(validateBirthday(ID_A, { month: 8, day: 2, year: 1990 }, NOW), null);
+  assert.equal(validateBirthday(ID_A, { month: 8, day: 2, year: null }, NOW), null);
+  assert.equal(validateBirthday(ID_A, { month: 8, day: 2, year: '' }, NOW), null);
+  assert.match(validateBirthday(ID_A, { month: 8, day: 2, year: 1899 }, NOW), /Jahr/);
+  assert.match(validateBirthday(ID_A, { month: 8, day: 2, year: 2027 }, NOW), /Jahr/);
+  assert.match(validateBirthday(ID_A, { month: 8, day: 2, year: 'abc' }, NOW), /Jahr/);
+});
+
+test('29. Februar mit Jahr nur in Schaltjahren', () => {
+  assert.equal(validateBirthday(ID_A, { month: 2, day: 29, year: 2000 }, NOW), null);
+  assert.match(validateBirthday(ID_A, { month: 2, day: 29, year: 1990 }, NOW), /kein Schaltjahr/);
+});
+
+test('Tag-Feld: nur eine Zahl', () => {
+  for (const [input, day] of [['2', 2], ['02', 2], ['2.', 2], [' 24 ', 24], ['31', 31]]) {
+    assert.deepEqual(parseDayInput(input), { day }, input);
+  }
+  for (const input of ['', 'zwei', '2.8.', '123', '-1']) {
+    assert.match(parseDayInput(input).error, /nur eine Zahl/, input);
   }
 });
 
-test('Formular-Eingabe: ein Jahr wird erkannt und verworfen', () => {
-  for (const input of ['02.08.1990', '2.8.90', '02 08 1990', '2. August 1990', '1990-08-02']) {
-    assert.deepEqual(parseBirthdayInput(input), { month: 8, day: 2, hadYear: true }, input);
-  }
+test('Jahr-Feld: leer, vierstellig oder zweistellig', () => {
+  assert.deepEqual(parseYearInput('', NOW), { year: null });
+  assert.deepEqual(parseYearInput('  ', NOW), { year: null });
+  assert.deepEqual(parseYearInput('1990', NOW), { year: 1990 });
+  assert.deepEqual(parseYearInput('90', NOW), { year: 1990 });
+  assert.deepEqual(parseYearInput('05', NOW), { year: 2005 });
+  assert.deepEqual(parseYearInput('26', NOW), { year: 2026 });
+  assert.deepEqual(parseYearInput('27', NOW), { year: 1927 });
+  assert.match(parseYearInput('neunzig', NOW).error, /Jahreszahl/);
+  assert.match(parseYearInput('199', NOW).error, /Jahreszahl/);
 });
 
-test('Formular-Eingabe: Umlaute und Kürzel bei Monatsnamen', () => {
-  assert.deepEqual(parseBirthdayInput('3. März'), { month: 3, day: 3, hadYear: false });
-  assert.deepEqual(parseBirthdayInput('3 maerz'), { month: 3, day: 3, hadYear: false });
-  assert.deepEqual(parseBirthdayInput('24. Dez'), { month: 12, day: 24, hadYear: false });
-  assert.deepEqual(parseBirthdayInput('29.02.'), { month: 2, day: 29, hadYear: false });
+test('Alter am Geburtstag, ohne Jahr kein Alter', () => {
+  assert.equal(ageOn({ date: '08-02', year: 1996 }, new Date(2026, 7, 2, 9)), 30);
+  assert.equal(ageOn({ date: '08-02' }, new Date(2026, 7, 2, 9)), null);
+  assert.equal(ageOn(undefined, new Date(2026, 7, 2, 9)), null);
 });
 
-test('Formular-Eingabe: Unsinn gibt eine verständliche Meldung', () => {
-  assert.match(parseBirthdayInput('').error, /Tag und Monat/);
-  assert.match(parseBirthdayInput('morgen').error, /verstehe ich nicht/);
-  assert.match(parseBirthdayInput('2. Augsut').error, /augsut.*kenne ich nicht/i);
-  assert.match(parseBirthdayInput('31.02.').error, /31\. Februar/);
-  assert.match(parseBirthdayInput('08.13').error, /Monat/);
-  assert.match(parseBirthdayInput('12345').error, /verstehe ich nicht/);
-});
-
-test('Vorausfüllen des Formulars', () => {
-  assert.equal(toInputString('08-02'), '02.08.');
-  assert.equal(toInputString('12-24'), '24.12.');
-  assert.deepEqual(parseBirthdayInput(toInputString('02-29')), { month: 2, day: 29, hadYear: false });
+test('Speichern und Laden mit und ohne Jahr', () => {
+  const file = join(dir, 'jahr.json');
+  const data = {
+    [ID_A]: { date: '08-02', year: 1990, addedAt: '2026-01-01T00:00:00.000Z' },
+    [ID_B]: { date: '12-24', addedAt: '2026-01-02T00:00:00.000Z' },
+  };
+  saveBirthdays(file, data);
+  assert.deepEqual(loadBirthdays(file), { birthdays: data, errors: [] });
+  assert.throws(() => saveBirthdays(file, { [ID_A]: { date: '02-29', year: 1990 } }), /Schaltjahr/);
 });
 
 test('Einstellungen: Position der Eintrage-Nachricht bleibt erhalten, Unsinn fliegt raus', () => {
@@ -180,5 +196,7 @@ test('Einstellungen: Position der Eintrage-Nachricht bleibt erhalten, Unsinn fli
 test('Anzeige-Helfer', () => {
   assert.equal(formatDate('12-24'), '24. Dezember');
   assert.equal(formatDate('03-01'), '1. März');
+  assert.equal(formatDate('08-02', 1990), '2. August 1990');
+  assert.equal(formatDate('08-02', null), '2. August');
   assert.equal(dayKey(new Date(2026, 0, 5, 12)), '2026-01-05');
 });

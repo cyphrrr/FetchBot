@@ -157,21 +157,24 @@ Bot-Rolle über jeder vergebenen Rolle.
 Mitglieder pflegen ihren Geburtstag selbst mit **`/geburtstag`** — ein einziger Befehl
 ohne Optionen. Alles, was er zeigt, sieht nur die Person selbst:
 
-- **Noch nichts eingetragen** → sofort ein kleines Formular mit einem Feld.
+- **Noch nichts eingetragen** → sofort ein kleines Formular.
 - **Schon eingetragen** → kurze Übersicht („Eingetragen ist: 2. August“) mit den Knöpfen
   **Ändern** (öffnet das Formular, vorausgefüllt) und **Entfernen** (löscht, danach
   Knopf **Neu eintragen**).
 
-Das Feld versteht fast jede Schreibweise, immer erst Tag, dann Monat: `24.12.`, `2.8`,
-`02 08`, `2/8`, `0208`, `2. August`, `2 aug`; ein Jahr (`02.08.1990`) wird erkannt und
-verworfen. Die Bestätigung schreibt das Datum aus, damit Vertipper auffallen.
+Das Formular hat drei Felder: **Tag** (nur die Zahl, z.B. `24`), **Monat** (Auswahlliste)
+und **Jahr (freiwillig)** — vierstellig oder zweistellig (`90` → 1990). Wer das Jahr
+angibt, bekommt sein Alter in den Glückwunsch („@Anna (wird heute 30)“). Tag und Jahr sind
+Textfelder, weil Discord in Auswahllisten höchstens 25 Einträge erlaubt. Die Bestätigung
+schreibt das Datum aus, damit Vertipper auffallen.
 
 Für alle, die mit Slash-Befehlen nicht klarkommen, postet das Panel eine
 **Eintrage-Nachricht** (Karte „Eintrage-Nachricht mit Knopf“): ein Embed mit dem Knopf
 **🎂 Geburtstag eintragen**, der dasselbe Formular öffnet. Erneutes Posten ersetzt die
 alte Nachricht. Der Knopf funktioniert auch nach Neustarts weiter.
 
-Gespeichert werden nur **Tag und Monat** — kein Jahr, kein Alter. Die Daten liegen in
+Gespeichert werden **Tag und Monat**, das Jahr nur, wenn jemand es freiwillig angibt
+(Löschen per „Ändern“ mit leerem Jahresfeld). Die Daten liegen in
 `data/birthdays.json`. Im Panel unter **Geburtstage** wählst du Kanal, optionalen
 Zusatz-Ping (Rolle / `@everyone`), Uhrzeit und Nachricht (`{user}` wird zur Erwähnung);
 dort lassen sich Einträge auch anlegen, ändern und löschen, und eine Testnachricht senden.

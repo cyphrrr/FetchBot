@@ -177,7 +177,7 @@ ${ok ? `<script>setTimeout(function(){location.href=${JSON.stringify(target)}},1
  *   birthdays       — optional (fehlt = Modul aus):
  *     getState()    — alles fürs Panel-Modul (Liste, Mitglieder, Kanäle, Rollen,
  *                     Einstellung, Scheduler-Status) (async)
- *     set(userId, {month, day}) — anlegen/ändern; wirft 400 (async)
+ *     set(userId, {month, day, year?}) — anlegen/ändern (year leer = kein Jahr); wirft 400 (async)
  *     remove(userId) — löschen; wirft 404 (async)
  *     setSettings({channelId, mention, hour, message}) — speichern; wirft 400
  *     testPost()    — Probe-Nachricht in den Kanal; wirft 400/503 (async)
@@ -513,7 +513,7 @@ export function createAdminServer(ctx) {
   const putBirthday = async (userId, body, res) => {
     try {
       const b = body ?? {};
-      res.json({ ok: true, birthday: await ctx.birthdays.set(userId, { month: b.month, day: b.day }) });
+      res.json({ ok: true, birthday: await ctx.birthdays.set(userId, { month: b.month, day: b.day, year: b.year }) });
     } catch (err) {
       res.status(err.httpStatus || 400).json({ error: err.message });
     }
