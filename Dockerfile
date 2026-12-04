@@ -1,7 +1,9 @@
 FROM node:22-alpine
 
 # su-exec: erlaubt dem Entrypoint, nach dem chown von root auf node zu wechseln.
-RUN apk add --no-cache su-exec
+# tzdata: ohne die Zonendaten ignoriert Alpine TZ=Europe/Berlin und rechnet in UTC —
+# dann käme der Geburtstagsgruß zur falschen Stunde.
+RUN apk add --no-cache su-exec tzdata
 
 WORKDIR /app
 
@@ -11,7 +13,7 @@ RUN npm ci --omit=dev || npm install --omit=dev
 
 # commands.json kommt als Fallback mit ins Image: beim ersten Start wird sie
 # nach data/ (Volume) kopiert, danach ist nur noch die Kopie relevant.
-COPY index.js admin.js store.js settings.js emoji.js twitch.js twitch-auth.js chat-bridge.js bridge-format.js commands.json ./
+COPY index.js admin.js store.js settings.js emoji.js twitch.js twitch-auth.js chat-bridge.js bridge-format.js birthdays.js birthday-schedule.js commands.json ./
 COPY public ./public
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

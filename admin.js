@@ -174,6 +174,13 @@ ${ok ? `<script>setTimeout(function(){location.href=${JSON.stringify(target)}},1
  *     disconnect()  — Token widerrufen + löschen (async)
  *     refreshMod()  — Mod-Status neu abfragen (async, gibt true/false/null)
  *   bridgeUnavailable — { missingEnv: [...] }, wenn bridge null ist
+ *   birthdays       — optional (fehlt = Modul aus):
+ *     getState()    — alles fürs Panel-Modul (Liste, Mitglieder, Kanäle, Rollen,
+ *                     Einstellung, Scheduler-Status) (async)
+ *     set(userId, {month, day}) — anlegen/ändern; wirft 400 (async)
+ *     remove(userId) — löschen; wirft 404 (async)
+ *     setSettings({channelId, mention, hour, message}) — speichern; wirft 400
+ *     testPost()    — Probe-Nachricht in den Kanal; wirft 400/503 (async)
  */
 export function createAdminServer(ctx) {
   const app = express();
@@ -449,6 +456,75 @@ export function createAdminServer(ctx) {
       res.json({ ok: true, isMod });
     } catch (err) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // --- API: Geburtstagskalender ---
+  // Fehler-Konvention wie überall: err.httpStatus, sonst 400 bzw. 500 (async/Discord).
+  const noBirthdays = (res) => res.status(503).json({ error: 'Geburtstagskalender ist nicht aktiv' });
+
+  app.get('/api/birthdays', async (_req, res) => {
+    if (!ctx.birthdays) return noBirthdays(res);
+    try {
+      res.json(await ctx.birthdays.getState());
+    } catch (err) {
+      res.status(err.httpStatus || 500).json({ error: err.message });
+    }
+  });
+
+  // Einstellungen VOR /:userId, sonst würde "settings" als User-ID gelesen.
+  app.put('/api/birthdays/settings', (req, res) => {
+    if (!ctx.birthdays) return noBirthdays(res);
+    try {
+      const body = req.body ?? {};
+      const settings = ctx.birthdays.setSettings({
+        ...(body.channelId !== undefined && { channelId: String(body.channelId ?? '') }),
+        ...(body.mention !== undefined && { mention: body.mention }),
+        ...(body.hour !== undefined && { hour: body.hour }),
+        ...(body.message !== undefined && { message: String(body.message ?? '') }),
+      });
+      res.json({ ok: true, settings });
+    } catch (err) {
+      res.status(err.httpStatus || 400).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/birthdays/test', async (_req, res) => {
+    if (!ctx.birthdays) return noBirthdays(res);
+    try {
+      res.json({ ok: true, ...(await ctx.birthdays.testPost()) });
+    } catch (err) {
+      res.status(err.httpStatus || 500).json({ error: err.message });
+    }
+  });
+
+  // Anlegen und Ändern sind dieselbe Operation (ein Eintrag pro User).
+  const putBirthday = async (userId, body, res) => {
+    try {
+      const b = body ?? {};
+      res.json({ ok: true, birthday: await ctx.birthdays.set(userId, { month: b.month, day: b.day }) });
+    } catch (err) {
+      res.status(err.httpStatus || 400).json({ error: err.message });
+    }
+  };
+
+  app.post('/api/birthdays', (req, res) => {
+    if (!ctx.birthdays) return noBirthdays(res);
+    return putBirthday(String(req.body?.userId ?? ''), req.body, res);
+  });
+
+  app.put('/api/birthdays/:userId', (req, res) => {
+    if (!ctx.birthdays) return noBirthdays(res);
+    return putBirthday(req.params.userId, req.body, res);
+  });
+
+  app.delete('/api/birthdays/:userId', async (req, res) => {
+    if (!ctx.birthdays) return noBirthdays(res);
+    try {
+      await ctx.birthdays.remove(req.params.userId);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(err.httpStatus || 400).json({ error: err.message });
     }
   });
 

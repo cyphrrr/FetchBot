@@ -20,6 +20,9 @@ services:
       - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-7855}:${ADMIN_PORT:-7855}"
     environment:
       COMMANDS_FILE: /app/data/commands.json
+      # Zeitzone fuer den Geburtstagskalender ("heute" und die Ansage-Uhrzeit).
+      # Ueberschreibbar per TZ in der .env.
+      TZ: ${TZ:-Europe/Berlin}
     # data/ statt Einzeldatei-Mount: das Panel schreibt die Datei atomar neu,
     # was bei einem Einzeldatei-Bind-Mount den Host-Stand nicht aktualisieren wuerde.
     volumes:

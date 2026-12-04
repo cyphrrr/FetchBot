@@ -213,6 +213,7 @@ const MODULES = [
   { id: 'ansage', title: 'Live-Ansage', icon: '📣', render: renderAnnounce },
   { id: 'rollen', title: 'Rollenverteilung', icon: '🎭', render: renderDistributors },
   { id: 'bruecke', title: 'Chat-Brücke', icon: '🌉', render: renderBridge },
+  { id: 'geburtstage', title: 'Geburtstage', icon: '🎂', render: renderBirthdays },
   { id: 'status', title: 'Status', icon: '📡', render: renderStatus },
 ];
 
@@ -1028,6 +1029,172 @@ async function renderBridge(page) {
 }
 
 // ============================================================
+// Modul: Geburtstage
+// Karte 1: wohin/wann/wie gratuliert wird. Karte 2: Eintrag anlegen/ändern.
+// Darunter die Liste, sortiert nach dem nächsten Geburtstag.
+// ============================================================
+const BD_MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const BD_DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function bdParse(date) { const [m, d] = date.split('-').map(Number); return { month: m, day: d }; }
+function bdFormat(date) { const { month, day } = bdParse(date); return `${day}. ${BD_MONTHS[month - 1]}`; }
+
+/** Tage bis zum nächsten Geburtstag (0 = heute). 29.02. in Nicht-Schaltjahren -> 28.02. */
+function bdDaysUntil(date) {
+  const { month, day } = bdParse(date);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const at = (y) => new Date(y, month - 1, month === 2 && day === 29 && !isLeap(y) ? 28 : day);
+  let next = at(today.getFullYear());
+  if (next < today) next = at(today.getFullYear() + 1);
+  return Math.round((next - today) / 86400000);
+}
+
+function bdSelect(options, current) {
+  const sel = el('select');
+  for (const [value, label] of options) sel.append(el('option', { value: String(value), textContent: label }));
+  if (options.some(([v]) => String(v) === String(current))) sel.value = String(current);
+  return sel;
+}
+
+async function renderBirthdays(page) {
+  const data = await api('/api/birthdays');
+  const { settings, channels, roles, members, scheduler } = data;
+
+  // --- Karte 1: Einstellungen ---
+  const cfg = blockCard(cardTitle('Glückwünsche'));
+  const chPicker = rvChannelPicker(channels, settings.channelId);
+  cfg.append(el('label', {}, 'Kanal'), chPicker.el);
+  if (!settings.channelId && data.envChannelId) cfg.append(note(`Kein Kanal gewählt — es gilt BIRTHDAY_CHANNEL_ID aus der .env (${data.envChannelId}).`));
+  if (!settings.channelId && !data.envChannelId) cfg.append(note('Ohne Kanal werden Geburtstage nur gesammelt, aber nicht angesagt.', 'var(--warn)'));
+
+  const mentionSel = bdSelect([
+    ['off', 'Kein zusätzlicher Ping (nur die Geburtstagskinder)'],
+    ['everyone', '@everyone'],
+    ...roles.map((r) => [r.id, '@' + r.name]),
+  ], settings.mention);
+  cfg.append(el('label', {}, 'Zusätzlich anpingen'), mentionSel);
+
+  const hourSel = bdSelect(Array.from({ length: 24 }, (_, h) => [h, String(h).padStart(2, '0') + ':00 Uhr']), settings.hour);
+  cfg.append(el('label', {}, 'Uhrzeit der Ansage'), hourSel);
+  cfg.append(note('Maßgeblich ist die Zeitzone des Servers/Containers (TZ, z.B. Europe/Berlin). War der Bot zur Ansage-Zeit offline, wird beim nächsten Start nachgeholt.'));
+
+  const msgInp = rvInput(settings.message, 'z.B. 🎉 Alles Gute zum Geburtstag, {user}!');
+  msgInp.maxLength = data.messageMax;
+  cfg.append(el('label', {}, 'Nachricht'), msgInp);
+  cfg.append(note(`${data.placeholder} wird durch die Erwähnung(en) ersetzt — bei mehreren: „@A, @B und @C".`));
+
+  const nextRun = scheduler?.nextRunAt ? new Date(scheduler.nextRunAt).toLocaleString('de-DE') : '—';
+  cfg.append(note(`Nächste Prüfung: ${nextRun} · zuletzt erledigt: ${settings.lastRun || '—'}`));
+  if (scheduler?.lastError) cfg.append(note('Letzter Fehler: ' + scheduler.lastError + ' — wird automatisch wiederholt.', 'var(--danger)'));
+
+  const cfgActions = el('div', { style: 'display:flex; gap:10px; margin-top:14px; flex-wrap:wrap' });
+  const save = el('button', { className: 'btn primary', textContent: 'Speichern' });
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await api('/api/birthdays/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ channelId: chPicker.get(), mention: mentionSel.value, hour: Number(hourSel.value), message: msgInp.value }),
+      });
+      toast('Geburtstags-Einstellungen gespeichert');
+      await route();
+    } catch (err) { toast(err.message, 'err'); save.disabled = false; }
+  };
+  const test = el('button', { className: 'btn', textContent: 'Testnachricht senden' });
+  test.onclick = async () => {
+    test.disabled = true;
+    try {
+      const r = await api('/api/birthdays/test', { method: 'POST' });
+      toast('Testnachricht in #' + r.channel + ' gesendet');
+    } catch (err) { toast(err.message, 'err'); }
+    finally { test.disabled = false; }
+  };
+  cfgActions.append(save, test);
+  cfg.append(cfgActions);
+  page.append(cfg);
+
+  // --- Karte 2: Eintragen / Ändern ---
+  const add = blockCard(cardTitle('Geburtstag eintragen oder ändern'));
+  let memberField;
+  if (members.length) {
+    const sel = bdSelect([['', '— Mitglied wählen —'], ...members.map((m) => [m.id, m.name === m.tag ? m.name : `${m.name} (${m.tag})`])], '');
+    memberField = { el: sel, get: () => sel.value, set: (v) => { sel.value = v; } };
+  } else {
+    const inp = rvInput('', 'User-ID, z.B. 123456789012345678');
+    memberField = { el: inp, get: () => inp.value.trim(), set: (v) => { inp.value = v; } };
+    add.append(note('Mitgliederliste nicht geladen (Bot nicht verbunden?) — User-ID direkt eingeben.', 'var(--warn)'));
+  }
+  const daySel = bdSelect(Array.from({ length: 31 }, (_, i) => [i + 1, String(i + 1)]), 1);
+  const monthSel = bdSelect(BD_MONTHS.map((n, i) => [i + 1, n]), 1);
+  monthSel.onchange = () => {
+    const max = BD_DAYS_IN_MONTH[Number(monthSel.value) - 1];
+    for (const o of daySel.options) o.disabled = Number(o.value) > max;
+    if (Number(daySel.value) > max) daySel.value = String(max);
+  };
+  add.append(el('label', {}, 'Mitglied'), memberField.el,
+    el('div', { style: 'display:flex; gap:10px' },
+      el('div', { style: 'flex:0 0 100px' }, el('label', {}, 'Tag'), daySel),
+      el('div', { style: 'flex:1' }, el('label', {}, 'Monat'), monthSel)));
+  add.append(note('Nur Tag und Monat — kein Jahr, kein Alter. Mitglieder können das auch selbst mit /geburtstag setzen.'));
+  const addBtn = el('button', { className: 'btn primary', textContent: 'Eintragen', style: 'margin-top:14px' });
+  addBtn.onclick = async () => {
+    const userId = memberField.get();
+    if (!userId) { toast('Kein Mitglied gewählt', 'err'); return; }
+    addBtn.disabled = true;
+    try {
+      await api('/api/birthdays', { method: 'POST', body: JSON.stringify({ userId, month: Number(monthSel.value), day: Number(daySel.value) }) });
+      toast('Geburtstag gespeichert');
+      await route();
+    } catch (err) { toast(err.message, 'err'); addBtn.disabled = false; }
+  };
+  add.append(addBtn);
+  page.append(add);
+
+  // --- Liste ---
+  page.append(el('div', { className: 'section-label' }, `Eingetragen (${data.birthdays.length})`));
+  if (!data.birthdays.length) {
+    page.append(el('div', { className: 'empty' }, 'Noch keine Geburtstage. Trag den ersten oben ein — oder lass die Community /geburtstag setzen benutzen.'));
+    return;
+  }
+  const list = data.birthdays
+    .map((b) => ({ ...b, until: bdDaysUntil(b.date) }))
+    .sort((a, b) => a.until - b.until || (a.name ?? '').localeCompare(b.name ?? '', 'de'));
+
+  for (const b of list) {
+    const who = b.name ?? `⚠️ nicht mehr auf dem Server (${b.userId})`;
+    const when = b.until === 0 ? 'heute 🎉' : b.until === 1 ? 'morgen' : `in ${b.until} Tagen`;
+    const info = el('div', { className: 'info' },
+      el('div', { style: 'font-weight:600' }, who),
+      el('div', { className: 'desc' }, `${bdFormat(b.date)} · ${when}`));
+
+    const editBtn = el('button', { className: 'btn', textContent: 'Ändern' });
+    editBtn.onclick = () => {
+      const { month, day } = bdParse(b.date);
+      memberField.set(b.userId);
+      monthSel.value = String(month);
+      monthSel.onchange();
+      daySel.value = String(day);
+      add.scrollIntoView({ behavior: 'smooth' });
+    };
+    const delBtn = el('button', { className: 'btn danger', textContent: 'Löschen' });
+    delBtn.onclick = async () => {
+      if (!confirm(`Geburtstag von ${b.name ?? b.userId} (${bdFormat(b.date)}) löschen?`)) return;
+      try {
+        await api('/api/birthdays/' + encodeURIComponent(b.userId), { method: 'DELETE' });
+        toast('Geburtstag gelöscht');
+        await route();
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    const card = el('div', { className: 'card' }, info);
+    if (b.name) card.append(editBtn);
+    card.append(delBtn);
+    page.append(card);
+  }
+}
+
+// ============================================================
 // Modul: Status
 // ============================================================
 async function renderStatus(page) {
@@ -1050,6 +1217,9 @@ async function renderStatus(page) {
     ['Chat-Brücke', !s.bridge?.available
       ? 'nicht konfiguriert'
       : `${s.bridge.enabled ? 'an' : 'aus'} · ${s.bridge.connection} · Twitch-Konto: ${s.bridge.account ?? '—'}`],
+    ['Geburtstage', s.birthday
+      ? `${s.birthday.count} eingetragen · Kanal: ${s.birthday.channelId ?? 'aus'} · zuletzt: ${s.birthday.lastRun ?? '—'}`
+      : '—'],
     ['Letzte Registrierung', s.lastRegistration.ok
       ? `OK (${s.lastRegistration.at}) — ${s.lastRegistration.names.join(' ')}`
       : `FEHLER: ${s.lastRegistration.error ?? '—'}`],
