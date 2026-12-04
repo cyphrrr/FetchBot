@@ -15,7 +15,8 @@ import {
 } from './settings.js';
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
-import { cleanPersona } from './ai-prompt.js';
+import { cleanPersona, HISTORY_MAX } from './ai-prompt.js';
+import { botMentionKind, mentionText, channelAllowed } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
@@ -135,8 +136,24 @@ const ai = aiAvailable
     model: aiModel,
     wordList: aiWordList,
     getConfig: () => ({ ...settings.ai, name: aiName() }),
+    getBirthdays: aiBirthdayEntries,
+    // Stream-Status nur mit Twitch-Zugangsdaten (twitchClient steht weiter unten; wird erst zur Laufzeit gelesen).
+    getStream: liveEnabled ? () => twitchClient.fetchStream().then((s) => s ?? null) : null,
+    streamer: TWITCH_LOGIN,
   })
   : null;
+
+/**
+ * Für das Nachschlage-Werkzeug der KI: Anzeigename + "MM-DD" aller Eingetragenen,
+ * die noch auf dem Server sind. Das Jahr wird hier bewusst weggelassen.
+ */
+async function aiBirthdayEntries() {
+  const members = new Map((await getGuildMembers()).map((m) => [m.id, m]));
+  return Object.entries(birthdays).flatMap(([id, b]) => {
+    const m = members.get(id);
+    return m && b?.date ? [{ name: m.name, tag: m.tag, date: b.date }] : [];
+  });
+}
 
 // /live braucht alle drei Twitch-Werte; fehlt einer, wird der Befehl weggelassen.
 const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
@@ -443,42 +460,54 @@ if (bridge) {
 // --- KI-Stimme: Antwort auf @Erwähnung ---
 
 /**
- * Text der Nachricht ohne die Erwähnung des Bots; andere Erwähnungen, Kanäle,
- * Rollen und Custom-Emojis werden zu lesbaren Namen (@Lena, #allgemein, :hype:).
+ * Antwortkette als kurzer Verlauf: der Nachricht über "Antworten" rückwärts folgen,
+ * höchstens HISTORY_MAX Schritte. Mitgenommen werden nur Nachrichten des Bots und
+ * dieser einen Person; bei der ersten fremden Nachricht ist Schluss. Nichts aus dem
+ * Kanalverlauf, keine Dritten. Älteste zuerst, leer wenn keine Antwort.
  */
-function mentionText(message) {
-  const m = message.mentions;
-  return message.content
-    .replace(new RegExp(`<@!?${client.user.id}>`, 'g'), ' ')
-    .replace(/<@!?(\d+)>/g, (_, id) => '@' + (m.members?.get(id)?.displayName ?? m.users.get(id)?.username ?? 'jemand'))
-    .replace(/<@&(\d+)>/g, (_, id) => '@' + (m.roles.get(id)?.name ?? 'Rolle'))
-    .replace(/<#(\d+)>/g, (_, id) => '#' + (m.channels.get(id)?.name ?? 'kanal'))
-    .replace(/<a?:(\w+):\d+>/g, ':$1:');
-}
-
-/** Hat jemand auf eine Nachricht des Bots geantwortet? Dann deren Text als Kontext. */
-async function repliedBotText(message) {
-  if (!message.reference?.messageId) return null;
-  try {
-    const ref = await message.fetchReference();
-    return ref.author?.id === client.user.id ? ref.content : null;
-  } catch { return null; }
+async function replyChain(message, botRoleId) {
+  const chain = [];
+  let current = message;
+  for (let i = 0; i < HISTORY_MAX && current.reference?.messageId; i++) {
+    let ref;
+    try {
+      ref = await current.channel.messages.fetch(current.reference.messageId);
+    } catch { break; }
+    if (ref.author?.id === client.user.id) chain.push({ role: 'bot', text: ref.content ?? '' });
+    else if (ref.author?.id === message.author.id && !ref.webhookId) chain.push({ role: 'user', text: mentionText(ref, client.user.id, botRoleId) });
+    else break;
+    current = ref;
+  }
+  return chain.reverse();
 }
 
 async function handleAiMention(message) {
   if (!ai || !settings.ai.mentionReplies) return;
   // Nur echte Menschen auf dem Server; Webhooks (auch die der Chat-Brücke) nie.
   if (!message.guild || message.author?.bot || message.webhookId || message.system) return;
-  // Direkte Erwähnung oder Antwort (mit Ping) auf eine Bot-Nachricht; @everyone und Rollen zählen nicht.
-  if (!client.user || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
+  // Direkte Erwähnung, Antwort mit Ping oder die eigene Bot-Rolle (siehe ai-mention.js).
+  if (!client.user) return;
+  const botRoleId = message.guild.members.me?.roles.botRole?.id ?? null;
+  const kind = botMentionKind(message, client.user.id, botRoleId);
+  if (!kind) return;
+  // Kanal-Freigabe aus dem Panel: außerhalb schweigt der Bot ganz (auch kein ⏳).
+  if (!channelAllowed(message, settings.ai.channels)) return;
+
+  const text = mentionText(message, client.user.id, botRoleId);
+  // Ohne "Message Content Intent" liefert Discord den Text nur bei direkter
+  // Erwähnung des Bots sicher mit. Kommt eine Rollen-Erwähnung leer an, im Log
+  // sichtbar machen statt rätseln.
+  if (kind === 'rolle' && !message.content) {
+    console.log('[ki] erwähnung: über die Bot-Rolle, aber ohne Text — ggf. "Message Content Intent" nötig');
+  }
 
   try {
     await message.channel.sendTyping?.().catch(() => {});
     const result = await ai.reply({
       userId: message.author.id,
       authorName: message.member?.displayName ?? message.author.username,
-      text: mentionText(message).trim(),
-      repliedBotText: await repliedBotText(message),
+      text,
+      history: await replyChain(message, botRoleId),
     });
     if (!result.text) {
       // Limit erreicht: kurze Reaktion statt Schweigen (bei Sperre nach Hass: gar nichts).
@@ -824,6 +853,7 @@ function getAiState() {
     model: aiModel,
     settings: settings.ai,
     effectiveName: aiName(),
+    channels: getTextChannels(),
     wordList: aiWordList.getText(),
     limits: AI_LIMITS,
     maxInput: AI_MAX_INPUT,
@@ -835,8 +865,16 @@ function getAiState() {
 function setAiSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const next = { ...settings.ai };
-  for (const key of ['mentionReplies', 'birthday', 'live']) {
+  for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup']) {
     if (d[key] !== undefined) next[key] = d[key] === true;
+  }
+  if (d.channels !== undefined) {
+    const list = Array.isArray(d.channels) ? d.channels : String(d.channels ?? '').split('\n');
+    const ids = [...new Set(list.map((v) => String(v ?? '').trim()).filter(Boolean))];
+    const bad = ids.find((id) => !/^\d{17,20}$/.test(id));
+    if (bad !== undefined) throw httpError(400, `Kanal-ID ungültig: ${bad.slice(0, 30)}`);
+    if (ids.length > AI_LIMITS.channels) throw httpError(400, `Höchstens ${AI_LIMITS.channels} Kanäle`);
+    next.channels = ids;
   }
   if (d.name !== undefined) {
     const name = String(d.name ?? '').trim();
@@ -1148,7 +1186,7 @@ if (ADMIN_PASSWORD) {
         ...birthdayScheduler.status(),
       },
       ai: ai
-        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live'].filter((k) => settings.ai[k]), ...ai.status().usage }
+        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]), ...ai.status().usage }
         : { available: false },
     }),
     getCommands: () => textCommands,
@@ -1208,7 +1246,7 @@ client.once('clientReady', async () => {
   if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
   birthdayScheduler.start();
   console.log(ai
-    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
+    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
     : '[ki] aus — ANTHROPIC_API_KEY fehlt');
 });
 
