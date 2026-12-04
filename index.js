@@ -15,7 +15,7 @@ import {
 } from './settings.js';
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
-import { cleanPersona } from './ai-prompt.js';
+import { cleanPersona, HISTORY_MAX } from './ai-prompt.js';
 import { botMentionKind, mentionText, channelAllowed } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
@@ -456,13 +456,26 @@ if (bridge) {
 
 // --- KI-Stimme: Antwort auf @Erwähnung ---
 
-/** Hat jemand auf eine Nachricht des Bots geantwortet? Dann deren Text als Kontext. */
-async function repliedBotText(message) {
-  if (!message.reference?.messageId) return null;
-  try {
-    const ref = await message.fetchReference();
-    return ref.author?.id === client.user.id ? ref.content : null;
-  } catch { return null; }
+/**
+ * Antwortkette als kurzer Verlauf: der Nachricht über "Antworten" rückwärts folgen,
+ * höchstens HISTORY_MAX Schritte. Mitgenommen werden nur Nachrichten des Bots und
+ * dieser einen Person; bei der ersten fremden Nachricht ist Schluss. Nichts aus dem
+ * Kanalverlauf, keine Dritten. Älteste zuerst, leer wenn keine Antwort.
+ */
+async function replyChain(message, botRoleId) {
+  const chain = [];
+  let current = message;
+  for (let i = 0; i < HISTORY_MAX && current.reference?.messageId; i++) {
+    let ref;
+    try {
+      ref = await current.channel.messages.fetch(current.reference.messageId);
+    } catch { break; }
+    if (ref.author?.id === client.user.id) chain.push({ role: 'bot', text: ref.content ?? '' });
+    else if (ref.author?.id === message.author.id && !ref.webhookId) chain.push({ role: 'user', text: mentionText(ref, client.user.id, botRoleId) });
+    else break;
+    current = ref;
+  }
+  return chain.reverse();
 }
 
 async function handleAiMention(message) {
@@ -491,7 +504,7 @@ async function handleAiMention(message) {
       userId: message.author.id,
       authorName: message.member?.displayName ?? message.author.username,
       text,
-      repliedBotText: await repliedBotText(message),
+      history: await replyChain(message, botRoleId),
     });
     if (!result.text) {
       // Limit erreicht: kurze Reaktion statt Schweigen (bei Sperre nach Hass: gar nichts).

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAi } from '../ai.js';
-import { lookupBirthdays, daysUntil, BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME } from '../ai-tools.js';
+import { lookupBirthdays, daysUntil, daysSince, BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME } from '../ai-tools.js';
 
 // Freitag, 4. Dezember 2026, mittags (lokale Zeit wie im Bot, TZ aus der Umgebung).
 const TODAY = new Date(2026, 11, 4, 12, 0);
@@ -27,18 +27,40 @@ test('Tage bis zum Geburtstag: heute, morgen, über den Jahreswechsel, 29.02.', 
   assert.equal(daysUntil('02-29', new Date(2028, 1, 28)), 1);
 });
 
-test('Ohne Namen: die nächsten Geburtstage ab heute, sortiert, mit heute/morgen', () => {
+test('Ohne Namen: zuletzt (ohne heute) und als Nächstes, beide sortiert', () => {
   const out = lookupBirthdays(PEOPLE, { name: '', today: TODAY });
-  assert.match(out, /^Heute ist Freitag, 4\. Dezember 2026\./);
-  const lines = out.split('\n').filter((l) => l.startsWith('- '));
-  assert.deepEqual(lines, [
+  assert.match(out, /^Heute ist Freitag, 4\. Dezember 2026\.\n5 Geburtstage eingetragen/);
+  const [, past, next] = out.split(/Zuletzt hatten Geburtstag:\n|Als Nächstes:\n/);
+  assert.deepEqual(past.trim().split('\n'), [
+    '- Bea: 30. November (war vor 4 Tagen)',
+    '- Ari: 2. Januar (war vor 336 Tagen)',
+    '- Lena: 24. Dezember (war vor 345 Tagen)',
+  ]);
+  assert.deepEqual(next.trim().split('\n'), [
     '- Steve: 4. Dezember (heute!)',
     '- Mo: 5. Dezember (morgen)',
     '- Lena: 24. Dezember (in 20 Tagen)',
     '- Ari: 2. Januar (in 29 Tagen)',
     '- Bea: 30. November (in 361 Tagen)',
   ]);
-  assert.equal(lookupBirthdays(PEOPLE, { name: '', today: TODAY, limit: 2 }).split('\n- ').length - 1, 2);
+  const short = lookupBirthdays(PEOPLE, { name: '', today: TODAY, limit: 2 });
+  assert.equal(short.split('Als Nächstes:\n')[1].split('\n').length, 2);
+  assert.match(lookupBirthdays([PEOPLE[0]], { name: '', today: TODAY }), /Ein Geburtstag eingetragen/);
+});
+
+test('Tage seit dem Geburtstag: heute, gestern, über den Jahreswechsel, 29.02.', () => {
+  assert.equal(daysSince('12-04', TODAY), 0);
+  assert.equal(daysSince('12-03', TODAY), 1);
+  assert.equal(daysSince('12-05', TODAY), 364);
+  assert.equal(daysSince('12-31', new Date(2027, 0, 2)), 2);
+  assert.equal(daysSince('02-29', new Date(2027, 2, 1)), 1); // 2027: gefeiert am 28.02.
+});
+
+test('Mit Namen: kurz zurückliegender Geburtstag steht als "war vor …" dabei', () => {
+  assert.match(lookupBirthdays(PEOPLE, { name: 'bea', today: TODAY }), /- Bea: 30\. November \(war vor 4 Tagen; nächstes Mal in 361 Tagen\)/);
+  assert.match(lookupBirthdays([{ name: 'Gil', date: '12-03' }], { name: 'gil', today: TODAY }), /\(war gestern; nächstes Mal in 364 Tagen\)/);
+  // Länger als 30 Tage her: nur der nächste Termin.
+  assert.match(lookupBirthdays(PEOPLE, { name: 'ari', today: TODAY }), /- Ari: 2\. Januar \(in 29 Tagen\)$/m);
 });
 
 test('Mit Namen: Teilname, Groß/klein, @ davor und Discord-Benutzername finden die Person', () => {

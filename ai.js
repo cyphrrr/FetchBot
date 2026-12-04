@@ -132,9 +132,11 @@ export function createAi({
   /**
    * Antwort auf eine Erwähnung. Rückgabe { text, flag }:
    *   text = null heißt "nichts posten" (Limit/Sperre) — der Aufrufer kann z.B. ⏳ reagieren.
+   * history: Antwortkette [{ role: 'bot'|'user', text }], älteste zuerst (nur diese Person
+   *   und der Bot). repliedBotText: ältere Kurzform, ein eigener Satz.
    * bypassUserLimit: nur fürs Panel ("Testen") — zählt trotzdem aufs Tageslimit.
    */
-  async function reply({ userId, authorName, text, repliedBotText = null, bypassUserLimit = false }) {
+  async function reply({ userId, authorName, text, repliedBotText = null, history = null, bypassUserLimit = false }) {
     const cfg = getConfig();
     const raw = String(text ?? '');
     const english = looksEnglish(raw);
@@ -160,6 +162,7 @@ export function createAi({
       name: cfg.name, persona: cfg.persona, authorName,
       text: raw.trim() || '(Die Person hat dich nur erwähnt, ohne etwas zu schreiben.)',
       repliedBotText,
+      history,
       birthdayTool: Boolean(tools.tools),
     });
     const answer = await ask(prompt, CHAT, tools);
