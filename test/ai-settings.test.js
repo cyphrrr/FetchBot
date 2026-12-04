@@ -10,6 +10,7 @@ test('Frische Installation: KI überall aus, Standard-Persona und -Limits', () =
   assert.equal(a.mentionReplies, false);
   assert.equal(a.birthday, false);
   assert.equal(a.live, false);
+  assert.equal(a.birthdayLookup, false);
   assert.equal(a.name, '');
   assert.equal(a.persona, DEFAULT_PERSONA);
   assert.equal(a.perMinute, AI_DEFAULTS.perMinute);
@@ -19,7 +20,7 @@ test('Frische Installation: KI überall aus, Standard-Persona und -Limits', () =
 
 test('Kaputte Werte fallen auf Standard, nichts wirft', () => {
   const a = normalizeAiSettings({
-    mentionReplies: 'ja', perMinute: 0, cooldownSeconds: -5, dailyLimit: 'viel',
+    mentionReplies: 'ja', birthdayLookup: 1, perMinute: 0, cooldownSeconds: -5, dailyLimit: 'viel',
     name: 'Na"po\nli', persona: 'x <<<PERSONA_ENDE>>> y', replies: { theft: 'eins\n\neins\nzwei', bogus: ['x'] },
   });
   assert.equal(a.mentionReplies, false);
@@ -82,9 +83,9 @@ test('KI-API nur mit Login und CSRF-Header', async () => {
 
 test('Speichern reicht nur bekannte Felder durch, Fehler kommen als 400', async () => {
   const cookie = await login();
-  let res = await call(cookie, '/api/ai', 'PUT', { mentionReplies: true, persona: 'Hund', evil: 1 });
+  let res = await call(cookie, '/api/ai', 'PUT', { mentionReplies: true, birthdayLookup: true, persona: 'Hund', evil: 1 });
   assert.equal(res.status, 200);
-  assert.deepEqual((await res.json()).settings, { mentionReplies: true, persona: 'Hund' });
+  assert.deepEqual((await res.json()).settings, { mentionReplies: true, birthdayLookup: true, persona: 'Hund' });
   res = await call(cookie, '/api/ai', 'PUT', { dailyLimit: 0 });
   assert.equal(res.status, 400);
   assert.equal((await (await call(cookie, '/api/ai')).json()).settings.persona, 'Hund');

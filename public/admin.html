@@ -1318,6 +1318,7 @@ async function renderAi(page) {
     ['mentionReplies', 'Antwortet, wenn ihn jemand @erwähnt'],
     ['birthday', 'Schreibt eigene Geburtstagsgrüße (sonst Vorlagen aus „Geburtstage“)'],
     ['live', 'Formuliert den Satz der Live-Ansage (sonst der feste Text)'],
+    ['birthdayLookup', 'Darf bei Erwähnungen eingetragene Geburtstage nachschlagen (nur Tag und Monat, nie Jahr oder Alter)'],
   ]) {
     const box = el('input', { type: 'checkbox', id: 'ai-' + key, checked: settings[key] });
     switches[key] = box;
@@ -1325,7 +1326,8 @@ async function renderAi(page) {
   }
   where.append(note(`Modell: ${data.model} · heute ${status.usage.used} von ${status.usage.limit} Aufrufen verbraucht`));
   if (status.lastError) where.append(note('Letzter API-Fehler: ' + status.lastError, 'var(--danger)'));
-  where.append(note('Bei Geburtstagen gehen keine Namen, IDs oder Alter an die KI — sie schreibt nur eine Vorlage mit {user}. Klappt etwas nicht, nimmt der Bot still die festen Texte.'));
+  where.append(note('Bei Geburtstagsgrüßen gehen keine Namen, IDs oder Alter an die KI — sie schreibt nur eine Vorlage mit {user}. Klappt etwas nicht, nimmt der Bot still die festen Texte.'));
+  where.append(note('Nachschlagen: Fragt jemand den Bot nach Geburtstagen, bekommt die KI nur dann Anzeigenamen mit Tag und Monat (höchstens 10 auf einmal). Das Geburtsjahr verlässt den Server nie. Die Antwort ist im Kanal für alle sichtbar.'));
   page.append(where);
 
   // --- Karte 2: Persönlichkeit ---
@@ -1379,6 +1381,7 @@ async function renderAi(page) {
         method: 'PUT',
         body: JSON.stringify({
           mentionReplies: switches.mentionReplies.checked, birthday: switches.birthday.checked, live: switches.live.checked,
+          birthdayLookup: switches.birthdayLookup.checked,
           name: nameInp.value, persona: personaInp.value,
           perMinute: Number(perMinute.value), cooldownSeconds: Number(cooldown.value), dailyLimit: Number(daily.value),
           replies, wordList: wordInp.value,

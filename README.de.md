@@ -215,6 +215,11 @@ einschaltbar (Standard: alles aus):
 - **Geburtstagsgrüße** — die KI schreibt eine Vorlage mit `{user}`; es gehen **keine**
   Namen, IDs oder Alter an die API.
 - **Live-Ansage** — ein Satz aus Stream-Titel und Spiel (max. ~4 s, sonst der feste Text).
+- **Geburtstage nachschlagen** (eigener Schalter, nur zusammen mit den Erwähnungen) — fragt
+  jemand „Wann hat Lena Geburtstag?“ oder „Wer ist als Nächstes dran?“, ruft die KI ein
+  Nachschlage-Werkzeug auf. Nur dann gehen Anzeigenamen mit **Tag und Monat** (höchstens
+  10) an die API; das Geburtsjahr verlässt den Server nie, ein Alter kann der Bot also
+  nicht verraten. Die Antwort steht für alle sichtbar im Kanal.
 
 Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
 man will (leer = Discord-Name). Kosten deckelt ein Tageslimit, Spam ein Limit pro Person.
