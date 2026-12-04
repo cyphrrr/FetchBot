@@ -67,7 +67,7 @@ export function createAi({
    * oder { failed: 'refusal'|'abgeschnitten'|'leer'|'fehler'|'werkzeug_schleife' }.
    * runTool(name, input) -> Text fürs Modell, null = unbekanntes Werkzeug; wirft = Fehler.
    */
-  async function ask({ system, user }, { maxTokens, timeout, maxRetries, effort = 'low' }, { tools = null, runTool = null } = {}) {
+  async function ask({ system, user }, { maxTokens, timeout, maxRetries, effort = 'low' }, { tools = null, runTool = null, stopAfterTools = null } = {}) {
     const messages = [{ role: 'user', content: user }];
     try {
       for (let round = 0; ; round++) {
@@ -92,6 +92,9 @@ export function createAi({
             if (block.type !== 'tool_use') continue;
             results.push(await callTool(block, runTool));
           }
+          // Ein Werkzeug kann die Antwort schon erledigt haben (Befehl gepostet): dann
+          // kein weiterer Modell-Aufruf, kein eigener Text.
+          if (stopAfterTools?.()) { lastError = null; return { stopped: true }; }
           messages.push({ role: 'user', content: results });
           continue;
         }
@@ -128,7 +131,7 @@ export function createAi({
    */
   function commandRunner(targets, postCommand) {
     let executed = false;
-    return async (input) => {
+    const run = async (input) => {
       if (executed) return 'Nicht ausgeführt: Nur ein Befehl pro Nachricht, einer wurde schon gepostet.';
       const commands = getCommands() ?? {};
       const name = String(input?.befehl ?? '');
@@ -151,11 +154,12 @@ export function createAi({
         return 'Nicht ausgeführt: Der Befehl konnte gerade nicht gepostet werden.';
       }
       executed = true;
-      counts.befehl = (counts.befehl ?? 0) + 1;
+      // Gezählt wird über das Kennzeichen 'befehl' der Erwähnung (Panel-Zähler).
       log(`[ki] befehl: ${name}`);
-      return `Ausgeführt: /${name} wurde gerade als eigene Nachricht gepostet${target ? ` (an Person ${targets.indexOf(target) + 1})` : ''}. ` +
-        'Schreib jetzt nur noch einen kurzen eigenen Satz dazu, ohne den Text des Befehls zu wiederholen.';
+      return `Ausgeführt: /${name} wurde gepostet${target ? ` (an Person ${targets.indexOf(target) + 1})` : ''}.`;
     };
+    // Der gepostete Befehl IST die Antwort: danach kein eigener Text mehr (sonst doppelt).
+    return { run, executed: () => executed };
   }
 
   /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
@@ -172,13 +176,16 @@ export function createAi({
     }
     // Aus den aktuell geladenen Befehlen gebaut, also nach einem Reload sofort aktuell.
     const commandTool = getCommands && postCommand ? buildCommandTool(getCommands()) : null;
+    let command = null;
     if (commandTool) {
       tools.push(commandTool);
-      runners[COMMAND_TOOL_NAME] = commandRunner(targets ?? [], postCommand);
+      command = commandRunner(targets ?? [], postCommand);
+      runners[COMMAND_TOOL_NAME] = command.run;
     }
     if (!tools.length) return {};
     return {
       tools,
+      stopAfterTools: command ? command.executed : null,
       birthdayTool: Boolean(runners[BIRTHDAY_TOOL_NAME]),
       streamTool: Boolean(runners[STREAM_TOOL_NAME]),
       commandTool: Boolean(runners[COMMAND_TOOL_NAME]),
@@ -201,6 +208,7 @@ export function createAi({
   /**
    * Antwort auf eine Erwähnung. Rückgabe { text, flag }:
    *   text = null heißt "nichts posten" (Limit/Sperre) — der Aufrufer kann z.B. ⏳ reagieren.
+   *   flag 'befehl' + text null: ein Befehl wurde gepostet, das war die Antwort (kein ⏳).
    * history: Antwortkette [{ role: 'bot'|'user', text }], älteste zuerst (nur diese Person
    *   und der Bot). repliedBotText: ältere Kurzform, ein eigener Satz.
    * bypassUserLimit: nur fürs Panel ("Testen") — zählt trotzdem aufs Tageslimit.
@@ -240,6 +248,8 @@ export function createAi({
       targets,
     });
     const answer = await ask(prompt, CHAT, tools);
+    // Befehl gepostet: das war die Antwort, kein eigener Text dazu.
+    if (answer.stopped) return done('befehl', null);
     if (answer.failed) {
       return done(answer.failed, canned(answer.failed === 'refusal' ? 'hate' : 'error'));
     }
