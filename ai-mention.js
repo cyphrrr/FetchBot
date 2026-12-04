@@ -19,6 +19,17 @@ export function botMentionKind(message, botUserId, botRoleId = null) {
 }
 
 /**
+ * Darf der Bot in diesem Kanal auf Erwähnungen antworten? allowed = Kanal-IDs aus dem
+ * Panel, leer = überall. Ein Thread zählt zu dem Kanal, in dem er hängt (parentId).
+ */
+export function channelAllowed(message, allowed) {
+  if (!allowed?.length) return true;
+  const ch = message?.channel;
+  return allowed.includes(String(message?.channelId ?? ch?.id ?? ''))
+    || (ch?.parentId != null && allowed.includes(String(ch.parentId)));
+}
+
+/**
  * Text der Nachricht ohne die Erwähnung des Bots (als User und als Bot-Rolle);
  * andere Erwähnungen, Kanäle, Rollen und Custom-Emojis werden zu lesbaren Namen
  * (@Lena, #allgemein, :hype:).

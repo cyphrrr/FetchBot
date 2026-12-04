@@ -16,7 +16,7 @@ import {
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
 import { cleanPersona } from './ai-prompt.js';
-import { botMentionKind, mentionText } from './ai-mention.js';
+import { botMentionKind, mentionText, channelAllowed } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
@@ -474,6 +474,8 @@ async function handleAiMention(message) {
   const botRoleId = message.guild.members.me?.roles.botRole?.id ?? null;
   const kind = botMentionKind(message, client.user.id, botRoleId);
   if (!kind) return;
+  // Kanal-Freigabe aus dem Panel: außerhalb schweigt der Bot ganz (auch kein ⏳).
+  if (!channelAllowed(message, settings.ai.channels)) return;
 
   const text = mentionText(message, client.user.id, botRoleId);
   // Ohne "Message Content Intent" liefert Discord den Text nur bei direkter
@@ -835,6 +837,7 @@ function getAiState() {
     model: aiModel,
     settings: settings.ai,
     effectiveName: aiName(),
+    channels: getTextChannels(),
     wordList: aiWordList.getText(),
     limits: AI_LIMITS,
     maxInput: AI_MAX_INPUT,
@@ -848,6 +851,14 @@ function setAiSettings(data) {
   const next = { ...settings.ai };
   for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup']) {
     if (d[key] !== undefined) next[key] = d[key] === true;
+  }
+  if (d.channels !== undefined) {
+    const list = Array.isArray(d.channels) ? d.channels : String(d.channels ?? '').split('\n');
+    const ids = [...new Set(list.map((v) => String(v ?? '').trim()).filter(Boolean))];
+    const bad = ids.find((id) => !/^\d{17,20}$/.test(id));
+    if (bad !== undefined) throw httpError(400, `Kanal-ID ungültig: ${bad.slice(0, 30)}`);
+    if (ids.length > AI_LIMITS.channels) throw httpError(400, `Höchstens ${AI_LIMITS.channels} Kanäle`);
+    next.channels = ids;
   }
   if (d.name !== undefined) {
     const name = String(d.name ?? '').trim();

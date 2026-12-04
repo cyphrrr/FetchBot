@@ -1,7 +1,7 @@
 // npm test — Wann ist eine Nachricht an den Bot gerichtet (auch über die Bot-Rolle)?
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { botMentionKind, mentionText } from '../ai-mention.js';
+import { botMentionKind, mentionText, channelAllowed } from '../ai-mention.js';
 
 const BOT = '100000000000000001';
 const BOT_ROLE = '200000000000000002';
@@ -33,6 +33,18 @@ test('Andere Rollen und @everyone zählen nicht, ohne Bot-Rolle auch keine Rolle
   assert.equal(botMentionKind(msg('@everyone hallo'), BOT, BOT_ROLE), null);
   assert.equal(botMentionKind(msg(`<@&${BOT_ROLE}> hi`, { roles: [[BOT_ROLE, 'Napoli']] }), BOT, null), null);
   assert.equal(botMentionKind(msg('hi'), null, BOT_ROLE), null);
+});
+
+test('Kanal-Freigabe: leer = überall, sonst nur gelistete Kanäle und ihre Threads', () => {
+  const ALLG = '300000000000000010', OFF = '300000000000000011', THREAD = '300000000000000012';
+  const inChannel = { channelId: ALLG, channel: { id: ALLG, parentId: null } };
+  const inThread = { channelId: THREAD, channel: { id: THREAD, parentId: ALLG } };
+  const elsewhere = { channelId: OFF, channel: { id: OFF, parentId: null } };
+  assert.equal(channelAllowed(elsewhere, []), true);
+  assert.equal(channelAllowed(elsewhere, undefined), true);
+  assert.equal(channelAllowed(inChannel, [ALLG]), true);
+  assert.equal(channelAllowed(inThread, [ALLG]), true);
+  assert.equal(channelAllowed(elsewhere, [ALLG]), false);
 });
 
 test('Text: Bot und Bot-Rolle fliegen raus, andere werden lesbar', () => {

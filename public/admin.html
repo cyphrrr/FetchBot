@@ -1332,6 +1332,29 @@ async function renderAi(page) {
     switches[key] = box;
     where.append(el('div', { className: 'check' }, box, el('label', { htmlFor: 'ai-' + key, style: 'margin:0; color:var(--text)' }, label)));
   }
+  // Kanal-Freigabe für Erwähnungen: nichts angehakt = überall. Threads zählen zu ihrem Kanal.
+  const chosen = new Set(settings.channels ?? []);
+  const channelBoxes = [];
+  let channelIdsInp = null;
+  const chWrap = el('div', { style: 'margin:10px 0 0 0' });
+  chWrap.append(el('label', {}, 'Nur in diesen Kanälen auf Erwähnungen antworten (nichts angehakt = überall)'));
+  if (data.channels?.length) {
+    const list = el('div', { style: 'display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:4px 14px; max-height:220px; overflow:auto; padding:6px 0' });
+    const known = new Set(data.channels.map((c) => c.id));
+    const entries = [...data.channels, ...[...chosen].filter((id) => !known.has(id)).map((id) => ({ id, name: `⚠️ ${id} (nicht gefunden)` }))];
+    for (const c of entries) {
+      const box = el('input', { type: 'checkbox', id: 'ai-ch-' + c.id, checked: chosen.has(c.id) });
+      box.dataset.channelId = c.id;
+      channelBoxes.push(box);
+      list.append(el('div', { className: 'check' }, box, el('label', { htmlFor: 'ai-ch-' + c.id, style: 'margin:0; color:var(--text)' }, c.name.startsWith('⚠️') ? c.name : '#' + c.name)));
+    }
+    chWrap.append(list);
+  } else {
+    channelIdsInp = rvTextarea([...chosen].join('\n'), 'Kanal-IDs, eine pro Zeile (keine Kanäle geladen — Bot verbunden?)');
+    channelIdsInp.rows = 3; channelIdsInp.style.minHeight = '70px';
+    chWrap.append(channelIdsInp);
+  }
+  where.append(chWrap);
   where.append(note(`Modell: ${data.model} · heute ${status.usage.used} von ${status.usage.limit} Aufrufen verbraucht`));
   if (status.lastError) where.append(note('Letzter API-Fehler: ' + status.lastError, 'var(--danger)'));
   // Zähler pro Kennzeichen seit dem Start: viele prompt_klau/leak_gefiltert bei
@@ -1398,6 +1421,7 @@ async function renderAi(page) {
         body: JSON.stringify({
           mentionReplies: switches.mentionReplies.checked, birthday: switches.birthday.checked, live: switches.live.checked,
           birthdayLookup: switches.birthdayLookup.checked,
+          channels: channelIdsInp ? channelIdsInp.value.split('\n') : channelBoxes.filter((b) => b.checked).map((b) => b.dataset.channelId),
           name: nameInp.value, persona: personaInp.value,
           perMinute: Number(perMinute.value), cooldownSeconds: Number(cooldown.value), dailyLimit: Number(daily.value),
           replies, wordList: wordInp.value,
