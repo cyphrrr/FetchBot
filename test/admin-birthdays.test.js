@@ -32,6 +32,10 @@ const ctx = {
       return savedSettings;
     },
     testPost: async () => { throw httpError(503, 'Bot ist noch nicht mit Discord verbunden'); },
+    postPrompt: async (channelId) => {
+      if (!channelId) throw httpError(400, 'Erst einen Kanal wählen');
+      return { channel: 'geburtstage', messageId: '777777777777777777', got: channelId };
+    },
   },
 };
 
@@ -99,6 +103,18 @@ test('Einstellungen: /settings wird nicht als User-ID gelesen', async () => {
   assert.deepEqual(savedSettings, { hour: 8, message: 'Hoch soll {user} leben!' });
 
   res = await call(cookie, '/api/birthdays/settings', 'PUT', { hour: 25 });
+  assert.equal(res.status, 400);
+});
+
+test('Eintrage-Nachricht posten: Kanal wird durchgereicht, ohne Kanal 400', async () => {
+  const cookie = await login();
+  let res = await call(cookie, '/api/birthdays/prompt', 'POST', { channelId: '500000000000000002' });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.got, '500000000000000002');
+  assert.equal(body.messageId, '777777777777777777');
+
+  res = await call(cookie, '/api/birthdays/prompt', 'POST', {});
   assert.equal(res.status, 400);
 });
 

@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   validateBirthday, loadBirthdays, saveBirthdays, birthdaysOn, pendingDays, nextRunAt,
-  formatDate, dayKey, MAX_BACKFILL_DAYS,
+  formatDate, dayKey, MAX_BACKFILL_DAYS, parseBirthdayInput, toInputString,
 } from '../birthdays.js';
+import { normalizeBirthdaySettings } from '../settings.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'fetchbot-bd-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -125,6 +126,55 @@ test('nextRunAt: heute, wenn die Stunde noch kommt, sonst morgen', () => {
   assert.equal(nextRunAt(new Date(2026, 11, 4, 8, 30), 9).getTime(), new Date(2026, 11, 4, 9).getTime());
   assert.equal(nextRunAt(new Date(2026, 11, 4, 9, 0), 9).getTime(), new Date(2026, 11, 5, 9).getTime());
   assert.equal(nextRunAt(new Date(2026, 11, 31, 22), 9).getTime(), new Date(2027, 0, 1, 9).getTime());
+});
+
+test('Formular-Eingabe: alle üblichen Schreibweisen für den 2. August', () => {
+  const inputs = [
+    '02 08', '02.08', '2.8', '2.8.', '02.08.', '2. 8.', '2/8', '2-8', '0208',
+    ' 02.08 ', '2. August', '2 august', '2 Aug', '2.aug', '02. AUGUST',
+  ];
+  for (const input of inputs) {
+    assert.deepEqual(parseBirthdayInput(input), { month: 8, day: 2, hadYear: false }, input);
+  }
+});
+
+test('Formular-Eingabe: ein Jahr wird erkannt und verworfen', () => {
+  for (const input of ['02.08.1990', '2.8.90', '02 08 1990', '2. August 1990', '1990-08-02']) {
+    assert.deepEqual(parseBirthdayInput(input), { month: 8, day: 2, hadYear: true }, input);
+  }
+});
+
+test('Formular-Eingabe: Umlaute und Kürzel bei Monatsnamen', () => {
+  assert.deepEqual(parseBirthdayInput('3. März'), { month: 3, day: 3, hadYear: false });
+  assert.deepEqual(parseBirthdayInput('3 maerz'), { month: 3, day: 3, hadYear: false });
+  assert.deepEqual(parseBirthdayInput('24. Dez'), { month: 12, day: 24, hadYear: false });
+  assert.deepEqual(parseBirthdayInput('29.02.'), { month: 2, day: 29, hadYear: false });
+});
+
+test('Formular-Eingabe: Unsinn gibt eine verständliche Meldung', () => {
+  assert.match(parseBirthdayInput('').error, /Tag und Monat/);
+  assert.match(parseBirthdayInput('morgen').error, /verstehe ich nicht/);
+  assert.match(parseBirthdayInput('2. Augsut').error, /augsut.*kenne ich nicht/i);
+  assert.match(parseBirthdayInput('31.02.').error, /31\. Februar/);
+  assert.match(parseBirthdayInput('08.13').error, /Monat/);
+  assert.match(parseBirthdayInput('12345').error, /verstehe ich nicht/);
+});
+
+test('Vorausfüllen des Formulars', () => {
+  assert.equal(toInputString('08-02'), '02.08.');
+  assert.equal(toInputString('12-24'), '24.12.');
+  assert.deepEqual(parseBirthdayInput(toInputString('02-29')), { month: 2, day: 29, hadYear: false });
+});
+
+test('Einstellungen: Position der Eintrage-Nachricht bleibt erhalten, Unsinn fliegt raus', () => {
+  const ok = normalizeBirthdaySettings({ promptChannelId: '500000000000000002', promptMessageId: '777777777777777777' });
+  assert.equal(ok.promptChannelId, '500000000000000002');
+  assert.equal(ok.promptMessageId, '777777777777777777');
+  const bad = normalizeBirthdaySettings({ promptChannelId: 'abc', promptMessageId: 42 });
+  assert.equal(bad.promptChannelId, '');
+  assert.equal(bad.promptMessageId, '');
+  // Alte settings.json ohne die Felder: leer statt undefined.
+  assert.equal(normalizeBirthdaySettings(undefined).promptMessageId, '');
 });
 
 test('Anzeige-Helfer', () => {

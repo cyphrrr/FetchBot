@@ -154,12 +154,22 @@ hands out.
 
 ## Birthday calendar
 
-Members manage their own birthday with **`/geburtstag`** (replies are only visible to
-them):
+Members manage their own birthday with **`/geburtstag`** — a single command without
+options. Everything it shows is only visible to the member:
 
-- `/geburtstag setzen tag:<1–31> monat:<month>` — add or change
-- `/geburtstag anzeigen` — show what's stored
-- `/geburtstag entfernen` — delete
+- **Nothing stored yet** → a small form with one field opens right away.
+- **Already stored** → a short overview ("Eingetragen ist: 2. August") with the buttons
+  **Ändern** (opens the form, pre-filled) and **Entfernen** (deletes, then offers
+  **Neu eintragen**).
+
+The field accepts almost any way of writing day + month, always day first: `24.12.`,
+`2.8`, `02 08`, `2/8`, `0208`, `2. August`, `2 aug`; a year (`02.08.1990`) is recognised
+and dropped. The confirmation spells the date out so typos are obvious.
+
+For members who don't get along with slash commands, the panel can post a **sign-up
+message** (card "Eintrage-Nachricht mit Knopf"): an embed with a **🎂 Geburtstag
+eintragen** button that opens the same form. Posting again replaces the previous
+message. The button keeps working across restarts.
 
 Only **day and month** are stored — no year, no age. The data lives in
 `data/birthdays.json`. In the panel under **Geburtstage** you pick the channel, an

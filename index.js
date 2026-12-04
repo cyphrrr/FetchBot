@@ -1,4 +1,7 @@
-import { Client, GatewayIntentBits, Partials, ChannelType, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ApplicationCommandOptionType } from 'discord.js';
+import {
+  Client, GatewayIntentBits, Partials, ChannelType, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ApplicationCommandOptionType,
+} from 'discord.js';
 import express from 'express';
 import { existsSync, mkdirSync, copyFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +11,10 @@ import {
   loadSettings, saveSettings, normalizeMention, normalizeDistributor, normalizeChatBridge,
   BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX,
 } from './settings.js';
-import { loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey } from './birthdays.js';
+import {
+  loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey,
+} from './birthdays.js';
+import { createBirthdayInteractions, BIRTHDAY_COMMAND, birthdayPromptButton } from './birthday-interactions.js';
 import { createBirthdayScheduler } from './birthday-schedule.js';
 import { emojiMatches } from './emoji.js';
 import { createTwitchClient, buildLiveEmbed, parseHexColor } from './twitch.js';
@@ -625,61 +631,54 @@ async function testBirthdayPost() {
   return { channel: channel.name ?? channel.id };
 }
 
-/** /geburtstag setzen | entfernen | anzeigen — Antworten nur für den Aufrufer sichtbar. */
-async function handleBirthdayCommand(interaction) {
-  const sub = interaction.options.getSubcommand();
-  const userId = interaction.user.id;
-  const reply = (content) => interaction.reply({ content, ephemeral: true });
+// --- /geburtstag: Formular, Übersicht, Knöpfe (siehe birthday-interactions.js) ---
+const handleBirthdayInteraction = createBirthdayInteractions({
+  getBirthday: (userId) => birthdays[userId],
+  setBirthday,
+  deleteBirthday,
+  isAnnouncing: () => Boolean(birthdayChannelId()),
+});
 
-  if (sub === 'setzen') {
-    const day = interaction.options.getInteger('tag', true);
-    const month = interaction.options.getInteger('monat', true);
+/**
+ * Postet die Eintrage-Nachricht (Embed + Knopf "Geburtstag eintragen") in einen
+ * Kanal — für alle, die mit Slash-Befehlen nicht klarkommen. Eine früher gepostete
+ * wird gelöscht, damit es nur eine gibt. Ohne channelId: Geburtstags-Kanal.
+ */
+async function postBirthdayPrompt(channelId) {
+  if (!client.isReady()) throw httpError(503, 'Bot ist noch nicht mit Discord verbunden');
+  const targetId = String(channelId ?? '').trim() || birthdayChannelId();
+  if (!targetId) throw httpError(400, 'Erst einen Kanal wählen');
+  if (!/^\d{5,25}$/.test(targetId)) throw httpError(400, 'Ungültige Kanal-ID');
+  const channel = await client.channels.fetch(targetId).catch(() => null);
+  if (!channel?.isTextBased()) throw httpError(400, `Kanal ${targetId} ist kein Textkanal (oder Bot hat keinen Zugriff)`);
+
+  const embed = new EmbedBuilder()
+    .setColor(ACCENT_COLOR)
+    .setTitle('🎂 Geburtstagskalender')
+    .setDescription(
+      'Trag deinen Geburtstag ein, dann gratuliere ich dir an deinem Tag! 🎉\n\n' +
+      'Klick unten auf den Knopf — es öffnet sich ein kleines Formular. Gespeichert werden nur ' +
+      '**Tag und Monat**, kein Jahr. Ändern oder löschen geht über denselben Knopf.',
+    )
+    .setFooter({ text: 'Alternativ: /geburtstag' });
+  const msg = await channel.send({ embeds: [embed], components: [birthdayPromptButton()], allowedMentions: { parse: [] } });
+
+  // Alte Nachricht wegräumen (kann schon gelöscht sein — dann egal).
+  const { promptChannelId: oldCh, promptMessageId: oldMsg } = settings.birthday;
+  if (oldCh && oldMsg && oldMsg !== msg.id) {
     try {
-      const { date } = await setBirthday(userId, { month, day });
-      const hint = birthdayChannelId() ? '' : '\n_(Hinweis: Auf diesem Server sind die Glückwünsche noch nicht eingerichtet.)_';
-      return reply(`🎂 Gespeichert: **${formatDate(date)}**. Ich gratuliere dir an deinem Tag!${hint}`);
-    } catch (err) {
-      return reply(`❌ ${err.message}`);
-    }
+      const oldChannel = await client.channels.fetch(oldCh);
+      await oldChannel?.messages?.delete(oldMsg);
+    } catch { /* schon weg oder kein Zugriff */ }
   }
-  if (sub === 'entfernen') {
-    try {
-      await deleteBirthday(userId);
-      return reply('🗑️ Dein Geburtstag wurde entfernt.');
-    } catch (err) {
-      return reply(err.httpStatus === 404 ? 'Du hast keinen Geburtstag eingetragen.' : `❌ ${err.message}`);
-    }
-  }
-  if (sub === 'anzeigen') {
-    const entry = birthdays[userId];
-    return reply(entry
-      ? `🎂 Eingetragen ist: **${formatDate(entry.date)}**. Ändern mit \`/geburtstag setzen\`, löschen mit \`/geburtstag entfernen\`.`
-      : 'Du hast noch keinen Geburtstag eingetragen. Das geht mit `/geburtstag setzen`.');
-  }
-  return reply('Unbekannter Unterbefehl.');
+
+  settings = saveSettings(SETTINGS_FILE, {
+    ...settings,
+    birthday: { ...settings.birthday, promptChannelId: channel.id, promptMessageId: msg.id },
+  });
+  console.log(`[geburtstag] Eintrage-Nachricht ${msg.id} in #${channel.name ?? channel.id} gepostet`);
+  return { channel: channel.name ?? channel.id, messageId: msg.id };
 }
-
-const BIRTHDAY_COMMAND = {
-  name: 'geburtstag',
-  description: 'Deinen Geburtstag eintragen, anzeigen oder entfernen',
-  options: [
-    {
-      name: 'setzen',
-      description: 'Geburtstag eintragen oder ändern (nur Tag und Monat)',
-      type: ApplicationCommandOptionType.Subcommand,
-      options: [
-        { name: 'tag', description: 'Tag (1–31)', type: ApplicationCommandOptionType.Integer, required: true, min_value: 1, max_value: 31 },
-        {
-          name: 'monat', description: 'Monat', type: ApplicationCommandOptionType.Integer, required: true,
-          choices: ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
-            .map((name, i) => ({ name, value: i + 1 })),
-        },
-      ],
-    },
-    { name: 'anzeigen', description: 'Zeigt, was für dich eingetragen ist', type: ApplicationCommandOptionType.Subcommand },
-    { name: 'entfernen', description: 'Deinen Geburtstag löschen', type: ApplicationCommandOptionType.Subcommand },
-  ],
-};
 
 // --- Slash-Befehle ---
 
@@ -770,6 +769,8 @@ function randomReply(command) {
 }
 
 client.on('interactionCreate', async (interaction) => {
+  // Geburtstag zuerst: hängt auch an Formularen und Knöpfen, nicht nur am Befehl.
+  if (await handleBirthdayInteraction(interaction)) return;
   if (!interaction.isChatInputCommand()) return;
 
   const textCommand = textCommands[interaction.commandName];
@@ -791,15 +792,6 @@ client.on('interactionCreate', async (interaction) => {
       return await interaction.reply({ content: reply, allowedMentions: { parse: ['users'] } });
     } catch (err) {
       console.error(`[command] /${interaction.commandName} Fehler:`, err.message);
-      return;
-    }
-  }
-
-  if (interaction.commandName === 'geburtstag') {
-    try {
-      return await handleBirthdayCommand(interaction);
-    } catch (err) {
-      console.error('[geburtstag] /geburtstag Fehler:', err.message);
       return;
     }
   }
@@ -981,6 +973,7 @@ if (ADMIN_PASSWORD) {
       remove: deleteBirthday,
       setSettings: setBirthdaySettings,
       testPost: testBirthdayPost,
+      postPrompt: postBirthdayPrompt,
     },
   });
   adminApp.listen(Number(ADMIN_PORT), () => {
