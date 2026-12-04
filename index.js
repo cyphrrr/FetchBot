@@ -140,7 +140,12 @@ const ai = aiAvailable
     wordList: aiWordList,
     getConfig: () => ({ ...settings.ai, name: aiName() }),
     getBirthdays: aiBirthdayEntries,
-    // Stream-Status nur mit Twitch-Zugangsdaten (twitchClient steht weiter unten; wird erst zur Laufzeit gelesen).
+    // Stream-Status nur mit Twitch-Zugangsdaten. Achtung, zwei Zeitpunkte:
+    // - liveEnabled wird SOFORT ausgewertet (hier, beim createAi-Aufruf) und muss
+    //   deshalb oberhalb dieses Blocks deklariert sein — sonst TDZ-Crash beim Start.
+    // - twitchClient steht weiter unten; das ist in Ordnung, weil es nur im Pfeil
+    //   steckt und erst beim Aufruf (zur Laufzeit) gelesen wird.
+    // test/startup.test.js ("Start mit allem") fängt eine falsche Reihenfolge ab.
     getStream: liveEnabled ? () => twitchClient.fetchStream().then((s) => s ?? null) : null,
     streamer: TWITCH_LOGIN,
   })
