@@ -126,6 +126,9 @@ const aiModel = AI_MODEL || DEFAULT_AI_MODEL;
 const aiWordList = createWordList(join(dirname(COMMANDS_FILE), 'ai-wortliste.txt'), {
   bundled: fileURLToPath(new URL('./ai-wortliste.txt', import.meta.url)),
 });
+// /live braucht alle drei Twitch-Werte; fehlt einer, wird der Befehl weggelassen.
+const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
+
 /** Name, unter dem die KI spricht: aus dem Panel, sonst der Discord-Name des Bots. */
 function aiName() {
   return settings.ai.name || client.user?.displayName || client.user?.username || BRAND_NAME || 'Bot';
@@ -154,9 +157,6 @@ async function aiBirthdayEntries() {
     return m && b?.date ? [{ name: m.name, tag: m.tag, date: b.date }] : [];
   });
 }
-
-// /live braucht alle drei Twitch-Werte; fehlt einer, wird der Befehl weggelassen.
-const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
 
 // Chat-Brücke: verfügbar, wenn alle Twitch-Werte + Redirect-URI + Panel da sind.
 // Ob sie tatsächlich läuft, entscheidet danach das Panel (an/aus + Kanal).
