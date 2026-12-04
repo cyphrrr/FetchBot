@@ -155,12 +155,16 @@ Bot-Rolle über jeder vergebenen Rolle.
 ## Geburtstagskalender
 
 Mitglieder pflegen ihren Geburtstag selbst mit **`/geburtstag`** — ein einziger Befehl
-ohne Optionen, der ein kleines Formular mit einem Feld öffnet (vorausgefüllt, wenn schon
-etwas eingetragen ist). Das Feld versteht fast jede Schreibweise, immer erst Tag, dann
-Monat: `24.12.`, `2.8`, `02 08`, `2/8`, `0208`, `2. August`, `2 aug`; ein Jahr
-(`02.08.1990`) wird erkannt und verworfen. Die Antwort (sieht nur die Person selbst)
-schreibt das Datum aus („2. August“), damit Vertipper auffallen, und hat die Knöpfe
-**Ändern** / **Entfernen**.
+ohne Optionen. Alles, was er zeigt, sieht nur die Person selbst:
+
+- **Noch nichts eingetragen** → sofort ein kleines Formular mit einem Feld.
+- **Schon eingetragen** → kurze Übersicht („Eingetragen ist: 2. August“) mit den Knöpfen
+  **Ändern** (öffnet das Formular, vorausgefüllt) und **Entfernen** (löscht, danach
+  Knopf **Neu eintragen**).
+
+Das Feld versteht fast jede Schreibweise, immer erst Tag, dann Monat: `24.12.`, `2.8`,
+`02 08`, `2/8`, `0208`, `2. August`, `2 aug`; ein Jahr (`02.08.1990`) wird erkannt und
+verworfen. Die Bestätigung schreibt das Datum aus, damit Vertipper auffallen.
 
 Für alle, die mit Slash-Befehlen nicht klarkommen, postet das Panel eine
 **Eintrage-Nachricht** (Karte „Eintrage-Nachricht mit Knopf“): ein Embed mit dem Knopf

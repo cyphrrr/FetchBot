@@ -1,6 +1,6 @@
 import {
   Client, GatewayIntentBits, Partials, ChannelType, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  ApplicationCommandOptionType, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle, MessageFlags,
+  ApplicationCommandOptionType,
 } from 'discord.js';
 import express from 'express';
 import { existsSync, mkdirSync, copyFileSync } from 'node:fs';
@@ -13,8 +13,8 @@ import {
 } from './settings.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey,
-  parseBirthdayInput, toInputString,
 } from './birthdays.js';
+import { createBirthdayInteractions, BIRTHDAY_COMMAND, birthdayPromptButton } from './birthday-interactions.js';
 import { createBirthdayScheduler } from './birthday-schedule.js';
 import { emojiMatches } from './emoji.js';
 import { createTwitchClient, buildLiveEmbed, parseHexColor } from './twitch.js';
@@ -631,108 +631,13 @@ async function testBirthdayPost() {
   return { channel: channel.name ?? channel.id };
 }
 
-// --- /geburtstag: ein Befehl ohne Optionen -> Formular (Modal) ---
-// Bewusst keine Slash-Optionen/Unterbefehle: die wurden in der Praxis als Text
-// eingetippt ("/geburtstag 02 08") und kamen nie beim Bot an. Das Formular hat
-// ein einziges Freitextfeld, das fast jede Schreibweise versteht; die Antwort
-// nennt das erkannte Datum ausgeschrieben und bietet Ändern/Entfernen per Knopf.
-const BD_ID = {
-  modal: 'geburtstag:modal',
-  input: 'datum',
-  edit: 'geburtstag:edit',
-  remove: 'geburtstag:remove',
-  // Knopf der öffentlichen Eintrage-Nachricht. Läuft über die customId, nicht über
-  // die Nachricht — funktioniert also auch nach Neustarts ohne Nachladen.
-  open: 'geburtstag:open',
-};
-
-const BIRTHDAY_COMMAND = {
-  name: 'geburtstag',
-  description: 'Geburtstag eintragen, ändern oder löschen — öffnet ein kurzes Formular',
-};
-
-/** Das Formular; mit vorhandenem Eintrag vorausgefüllt. */
-function buildBirthdayModal(userId) {
-  const current = birthdays[userId];
-  const input = new TextInputBuilder()
-    .setCustomId(BD_ID.input)
-    .setStyle(TextInputStyle.Short)
-    .setRequired(true)
-    .setMinLength(3)
-    .setMaxLength(20)
-    .setPlaceholder('z.B. 24.12. oder 2. August');
-  if (current) input.setValue(toInputString(current.date));
-
-  return new ModalBuilder()
-    .setCustomId(BD_ID.modal)
-    .setTitle('🎂 Dein Geburtstag')
-    .addLabelComponents(
-      new LabelBuilder()
-        .setLabel('Tag und Monat')
-        .setDescription('Nur Tag + Monat, kein Jahr. Z.B. 24.12. — die Reihenfolge ist immer Tag, dann Monat.')
-        .setTextInputComponent(input),
-    );
-}
-
-/** Knöpfe unter der Bestätigung. */
-function birthdayButtons({ withRemove }) {
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(BD_ID.edit).setLabel('Ändern').setEmoji('✏️').setStyle(ButtonStyle.Secondary),
-  );
-  if (withRemove) {
-    row.addComponents(new ButtonBuilder().setCustomId(BD_ID.remove).setLabel('Entfernen').setEmoji('🗑️').setStyle(ButtonStyle.Danger));
-  }
-  return [row];
-}
-
-const ephemeral = (content, components = []) => ({ content, components, flags: MessageFlags.Ephemeral });
-
-/** Formular abgeschickt: Eingabe deuten, speichern, ausgeschrieben bestätigen. */
-async function handleBirthdayModal(interaction) {
-  const raw = interaction.fields.getTextInputValue(BD_ID.input);
-  const parsed = parseBirthdayInput(raw);
-  if (parsed.error) {
-    return interaction.reply(ephemeral(`❌ ${parsed.error}`, birthdayButtons({ withRemove: false })));
-  }
-  const { date } = await setBirthday(interaction.user.id, parsed);
-  const lines = [`🎂 Gespeichert: **${formatDate(date)}**. Ich gratuliere dir an deinem Tag!`];
-  if (parsed.hadYear) lines.push('_(Das Jahr speichere ich nicht — nur Tag und Monat.)_');
-  if (!birthdayChannelId()) lines.push('_(Hinweis: Auf diesem Server sind die Glückwünsche noch nicht eingerichtet.)_');
-  return interaction.reply(ephemeral(lines.join('\n'), birthdayButtons({ withRemove: true })));
-}
-
-/** Knopf "Entfernen" unter der Bestätigung. */
-async function handleBirthdayRemove(interaction) {
-  try {
-    await deleteBirthday(interaction.user.id);
-    return interaction.update({ content: '🗑️ Dein Geburtstag wurde entfernt. Neu eintragen geht jederzeit mit `/geburtstag`.', components: [] });
-  } catch (err) {
-    if (err.httpStatus === 404) return interaction.update({ content: 'Du hast keinen Geburtstag eingetragen.', components: [] });
-    throw err;
-  }
-}
-
-/**
- * Alle Geburtstags-Interaktionen: Befehl und "Ändern" öffnen das Formular,
- * Formular speichert, "Entfernen" löscht. true = war unsere.
- */
-async function handleBirthdayInteraction(interaction) {
-  const isCommand = interaction.isChatInputCommand() && interaction.commandName === BIRTHDAY_COMMAND.name;
-  const id = interaction.isButton() || interaction.isModalSubmit() ? interaction.customId : null;
-  if (!isCommand && !Object.values(BD_ID).includes(id)) return false;
-
-  try {
-    if (isCommand || id === BD_ID.edit || id === BD_ID.open) await interaction.showModal(buildBirthdayModal(interaction.user.id));
-    else if (id === BD_ID.modal) await handleBirthdayModal(interaction);
-    else if (id === BD_ID.remove) await handleBirthdayRemove(interaction);
-  } catch (err) {
-    console.error('[geburtstag] Interaktion fehlgeschlagen:', err.message);
-    if (!interaction.replied && !interaction.deferred) {
-      await interaction.reply(ephemeral('❌ Das hat nicht geklappt — bitte gleich nochmal versuchen.')).catch(() => {});
-    }
-  }
-  return true;
-}
+// --- /geburtstag: Formular, Übersicht, Knöpfe (siehe birthday-interactions.js) ---
+const handleBirthdayInteraction = createBirthdayInteractions({
+  getBirthday: (userId) => birthdays[userId],
+  setBirthday,
+  deleteBirthday,
+  isAnnouncing: () => Boolean(birthdayChannelId()),
+});
 
 /**
  * Postet die Eintrage-Nachricht (Embed + Knopf "Geburtstag eintragen") in einen
@@ -756,10 +661,7 @@ async function postBirthdayPrompt(channelId) {
       '**Tag und Monat**, kein Jahr. Ändern oder löschen geht über denselben Knopf.',
     )
     .setFooter({ text: 'Alternativ: /geburtstag' });
-  const button = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(BD_ID.open).setLabel('Geburtstag eintragen').setEmoji('🎂').setStyle(ButtonStyle.Primary),
-  );
-  const msg = await channel.send({ embeds: [embed], components: [button], allowedMentions: { parse: [] } });
+  const msg = await channel.send({ embeds: [embed], components: [birthdayPromptButton()], allowedMentions: { parse: [] } });
 
   // Alte Nachricht wegräumen (kann schon gelöscht sein — dann egal).
   const { promptChannelId: oldCh, promptMessageId: oldMsg } = settings.birthday;
