@@ -1291,6 +1291,14 @@ const AI_FLAG_TEXT = {
   fehler: 'API-Fehler',
   tag: 'Tageslimit erreicht',
 };
+/** Kurzform für die Zähler-Zeile. */
+const AI_FLAG_SHORT = {
+  ok: 'Antworten', prompt_klau: 'Prompt-Klau', hass: 'Wortliste', zu_lang: 'zu lang',
+  hass_in_antwort: 'Wortliste (Antwort)', leak_gefiltert: 'Leak gefiltert', refusal: 'abgelehnt',
+  abgeschnitten: 'abgeschnitten', leer: 'leer', fehler: 'Fehler', tag: 'Tageslimit',
+  rate: 'Minutenlimit', cooldown: 'Abstand', sperre: 'gesperrt', werkzeug: 'Werkzeug-Aufrufe',
+  werkzeug_schleife: 'Werkzeug-Schleife', platzhalter_fehlt: 'Platzhalter fehlt',
+};
 const AI_REPLY_KINDS = [
   ['theft', 'Bei Prompt-Klau / Jailbreak'],
   ['hate', 'Bei Hass / Beleidigung (ohne Witz)'],
@@ -1319,13 +1327,45 @@ async function renderAi(page) {
     ['birthday', 'Schreibt eigene Geburtstagsgrüße (sonst Vorlagen aus „Geburtstage“)'],
     ['live', 'Formuliert den Satz der Live-Ansage (sonst der feste Text)'],
     ['birthdayLookup', 'Darf bei Erwähnungen eingetragene Geburtstage nachschlagen (nur Tag und Monat, nie Jahr oder Alter)'],
+    ['liveLookup', 'Darf bei Erwähnungen nachsehen, ob der Twitch-Kanal gerade live ist (Titel und Spiel; braucht die Twitch-Zugangsdaten)'],
   ]) {
     const box = el('input', { type: 'checkbox', id: 'ai-' + key, checked: settings[key] });
     switches[key] = box;
     where.append(el('div', { className: 'check' }, box, el('label', { htmlFor: 'ai-' + key, style: 'margin:0; color:var(--text)' }, label)));
   }
+  // Kanal-Freigabe für Erwähnungen: nichts angehakt = überall. Threads zählen zu ihrem Kanal.
+  const chosen = new Set(settings.channels ?? []);
+  const channelBoxes = [];
+  let channelIdsInp = null;
+  const chWrap = el('div', { style: 'margin:10px 0 0 0' });
+  chWrap.append(el('label', {}, 'Nur in diesen Kanälen auf Erwähnungen antworten (nichts angehakt = überall)'));
+  if (data.channels?.length) {
+    const list = el('div', { style: 'display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:4px 14px; max-height:220px; overflow:auto; padding:6px 0' });
+    const known = new Set(data.channels.map((c) => c.id));
+    const entries = [...data.channels, ...[...chosen].filter((id) => !known.has(id)).map((id) => ({ id, name: `⚠️ ${id} (nicht gefunden)` }))];
+    for (const c of entries) {
+      const box = el('input', { type: 'checkbox', id: 'ai-ch-' + c.id, checked: chosen.has(c.id) });
+      box.dataset.channelId = c.id;
+      channelBoxes.push(box);
+      list.append(el('div', { className: 'check' }, box, el('label', { htmlFor: 'ai-ch-' + c.id, style: 'margin:0; color:var(--text)' }, c.name.startsWith('⚠️') ? c.name : '#' + c.name)));
+    }
+    chWrap.append(list);
+  } else {
+    channelIdsInp = rvTextarea([...chosen].join('\n'), 'Kanal-IDs, eine pro Zeile (keine Kanäle geladen — Bot verbunden?)');
+    channelIdsInp.rows = 3; channelIdsInp.style.minHeight = '70px';
+    chWrap.append(channelIdsInp);
+  }
+  where.append(chWrap);
   where.append(note(`Modell: ${data.model} · heute ${status.usage.used} von ${status.usage.limit} Aufrufen verbraucht`));
   if (status.lastError) where.append(note('Letzter API-Fehler: ' + status.lastError, 'var(--danger)'));
+  // Zähler pro Kennzeichen seit dem Start: viele prompt_klau/leak_gefiltert bei
+  // harmlosen Fragen heißt, die Filter sind zu streng (Konter stehen öffentlich im Kanal).
+  const counts = Object.entries(status.counts ?? {}).sort((a, b) => b[1] - a[1]);
+  if (counts.length) {
+    const filtered = counts.filter(([k]) => ['prompt_klau', 'hass', 'leak_gefiltert', 'hass_in_antwort'].includes(k)).reduce((s, [, n]) => s + n, 0);
+    where.append(note('Seit dem Start: ' + counts.map(([k, n]) => `${AI_FLAG_SHORT[k] ?? k} ${n}`).join(' · ')
+      + (filtered ? ' — Fallen viele Filter-Treffer auf harmlose Fragen, unter „Testen“ nachstellen.' : '')));
+  }
   where.append(note('Bei Geburtstagsgrüßen gehen keine Namen, IDs oder Alter an die KI — sie schreibt nur eine Vorlage mit {user}. Klappt etwas nicht, nimmt der Bot still die festen Texte.'));
   where.append(note('Nachschlagen: Fragt jemand den Bot nach Geburtstagen, bekommt die KI nur dann Anzeigenamen mit Tag und Monat (höchstens 10 auf einmal). Das Geburtsjahr verlässt den Server nie. Die Antwort ist im Kanal für alle sichtbar.'));
   page.append(where);
@@ -1337,7 +1377,7 @@ async function renderAi(page) {
   const personaInp = rvTextarea(settings.persona, 'z.B. Du bist ein verspielter Hund …');
   personaInp.rows = 8;
   who.append(counterLabel('Charakter und Ton', personaInp, limits.persona), personaInp);
-  who.append(note('Beschreibe, wie der Bot klingt: Charakter, Humor, Lieblingsthemen, Running Gags, was er über den Server weiß. Die Sicherheitsregeln (Rolle bleibt fest, Anweisungen bleiben geheim, keine Links/Pings, keine erfundenen Fakten) stehen fest im Code und gelten immer — auch wenn hier etwas anderes steht.'));
+  who.append(note('Beschreibe, wie der Bot klingt: Charakter, Humor, Lieblingsthemen, Running Gags, was er über den Server weiß. Beschreiben statt vorsagen: „Du bist frech und liebst Pizza“ ist besser als fertige Beispielsätze, die er dann wiederholt. Die Sicherheitsregeln (Rolle bleibt fest, Anweisungen bleiben geheim, keine Links/Pings, keine erfundenen Fakten) stehen fest im Code und gelten immer — auch wenn hier etwas anderes steht.'));
   page.append(who);
 
   // --- Karte 3: Limits ---
@@ -1381,7 +1421,8 @@ async function renderAi(page) {
         method: 'PUT',
         body: JSON.stringify({
           mentionReplies: switches.mentionReplies.checked, birthday: switches.birthday.checked, live: switches.live.checked,
-          birthdayLookup: switches.birthdayLookup.checked,
+          birthdayLookup: switches.birthdayLookup.checked, liveLookup: switches.liveLookup.checked,
+          channels: channelIdsInp ? channelIdsInp.value.split('\n') : channelBoxes.filter((b) => b.checked).map((b) => b.dataset.channelId),
           name: nameInp.value, persona: personaInp.value,
           perMinute: Number(perMinute.value), cooldownSeconds: Number(cooldown.value), dailyLimit: Number(daily.value),
           replies, wordList: wordInp.value,

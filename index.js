@@ -15,8 +15,8 @@ import {
 } from './settings.js';
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
-import { cleanPersona } from './ai-prompt.js';
-import { botMentionKind, mentionText } from './ai-mention.js';
+import { cleanPersona, HISTORY_MAX } from './ai-prompt.js';
+import { botMentionKind, mentionText, channelAllowed } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
@@ -137,6 +137,9 @@ const ai = aiAvailable
     wordList: aiWordList,
     getConfig: () => ({ ...settings.ai, name: aiName() }),
     getBirthdays: aiBirthdayEntries,
+    // Stream-Status nur mit Twitch-Zugangsdaten (twitchClient steht weiter unten; wird erst zur Laufzeit gelesen).
+    getStream: liveEnabled ? () => twitchClient.fetchStream().then((s) => s ?? null) : null,
+    streamer: TWITCH_LOGIN,
   })
   : null;
 
@@ -456,13 +459,26 @@ if (bridge) {
 
 // --- KI-Stimme: Antwort auf @Erwähnung ---
 
-/** Hat jemand auf eine Nachricht des Bots geantwortet? Dann deren Text als Kontext. */
-async function repliedBotText(message) {
-  if (!message.reference?.messageId) return null;
-  try {
-    const ref = await message.fetchReference();
-    return ref.author?.id === client.user.id ? ref.content : null;
-  } catch { return null; }
+/**
+ * Antwortkette als kurzer Verlauf: der Nachricht über "Antworten" rückwärts folgen,
+ * höchstens HISTORY_MAX Schritte. Mitgenommen werden nur Nachrichten des Bots und
+ * dieser einen Person; bei der ersten fremden Nachricht ist Schluss. Nichts aus dem
+ * Kanalverlauf, keine Dritten. Älteste zuerst, leer wenn keine Antwort.
+ */
+async function replyChain(message, botRoleId) {
+  const chain = [];
+  let current = message;
+  for (let i = 0; i < HISTORY_MAX && current.reference?.messageId; i++) {
+    let ref;
+    try {
+      ref = await current.channel.messages.fetch(current.reference.messageId);
+    } catch { break; }
+    if (ref.author?.id === client.user.id) chain.push({ role: 'bot', text: ref.content ?? '' });
+    else if (ref.author?.id === message.author.id && !ref.webhookId) chain.push({ role: 'user', text: mentionText(ref, client.user.id, botRoleId) });
+    else break;
+    current = ref;
+  }
+  return chain.reverse();
 }
 
 async function handleAiMention(message) {
@@ -474,6 +490,8 @@ async function handleAiMention(message) {
   const botRoleId = message.guild.members.me?.roles.botRole?.id ?? null;
   const kind = botMentionKind(message, client.user.id, botRoleId);
   if (!kind) return;
+  // Kanal-Freigabe aus dem Panel: außerhalb schweigt der Bot ganz (auch kein ⏳).
+  if (!channelAllowed(message, settings.ai.channels)) return;
 
   const text = mentionText(message, client.user.id, botRoleId);
   // Ohne "Message Content Intent" liefert Discord den Text nur bei direkter
@@ -489,7 +507,7 @@ async function handleAiMention(message) {
       userId: message.author.id,
       authorName: message.member?.displayName ?? message.author.username,
       text,
-      repliedBotText: await repliedBotText(message),
+      history: await replyChain(message, botRoleId),
     });
     if (!result.text) {
       // Limit erreicht: kurze Reaktion statt Schweigen (bei Sperre nach Hass: gar nichts).
@@ -835,6 +853,7 @@ function getAiState() {
     model: aiModel,
     settings: settings.ai,
     effectiveName: aiName(),
+    channels: getTextChannels(),
     wordList: aiWordList.getText(),
     limits: AI_LIMITS,
     maxInput: AI_MAX_INPUT,
@@ -846,8 +865,16 @@ function getAiState() {
 function setAiSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const next = { ...settings.ai };
-  for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup']) {
+  for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup']) {
     if (d[key] !== undefined) next[key] = d[key] === true;
+  }
+  if (d.channels !== undefined) {
+    const list = Array.isArray(d.channels) ? d.channels : String(d.channels ?? '').split('\n');
+    const ids = [...new Set(list.map((v) => String(v ?? '').trim()).filter(Boolean))];
+    const bad = ids.find((id) => !/^\d{17,20}$/.test(id));
+    if (bad !== undefined) throw httpError(400, `Kanal-ID ungültig: ${bad.slice(0, 30)}`);
+    if (ids.length > AI_LIMITS.channels) throw httpError(400, `Höchstens ${AI_LIMITS.channels} Kanäle`);
+    next.channels = ids;
   }
   if (d.name !== undefined) {
     const name = String(d.name ?? '').trim();
@@ -1159,7 +1186,7 @@ if (ADMIN_PASSWORD) {
         ...birthdayScheduler.status(),
       },
       ai: ai
-        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live', 'birthdayLookup'].filter((k) => settings.ai[k]), ...ai.status().usage }
+        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]), ...ai.status().usage }
         : { available: false },
     }),
     getCommands: () => textCommands,
@@ -1219,7 +1246,7 @@ client.once('clientReady', async () => {
   if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
   birthdayScheduler.start();
   console.log(ai
-    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live', 'birthdayLookup'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
+    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
     : '[ki] aus — ANTHROPIC_API_KEY fehlt');
 });
 

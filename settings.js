@@ -264,7 +264,7 @@ export function normalizeBirthdaySettings(raw) {
 // Persona und eigene Konter sind Ton und Charakter; die festen Regeln stehen im
 // Code (ai-prompt.js) und sind hier bewusst nicht einstellbar.
 export const AI_LIMITS = {
-  name: 40, persona: PERSONA_MAX, reply: 200, replies: 20,
+  name: 40, persona: PERSONA_MAX, reply: 200, replies: 20, channels: 50,
   perMinute: [1, 30], cooldownSeconds: [0, 600], dailyLimit: [1, 100_000],
 };
 export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200 };
@@ -284,15 +284,25 @@ function normalizeAiReplies(raw) {
   return out;
 }
 
+/** Kanal-IDs (Discord-Snowflakes), ohne Doppelte; alles andere fliegt still raus. */
+function normalizeAiChannels(raw) {
+  return [...new Set(toLines(raw).filter((id) => /^\d{17,20}$/.test(id)))].slice(0, AI_LIMITS.channels);
+}
+
 /** Prüft/normalisiert die KI-Einstellung. Tolerant (wirft nicht). */
 export function normalizeAiSettings(raw) {
   const a = raw && typeof raw === 'object' ? raw : {};
   return {
     mentionReplies: a.mentionReplies === true,
+    // Kanäle, in denen der Bot auf Erwähnungen antwortet (Threads zählen zu ihrem Kanal).
+    // Leer = überall.
+    channels: normalizeAiChannels(a.channels),
     birthday: a.birthday === true,
     live: a.live === true,
     // Darf die KI bei Erwähnungen Geburtstage nachschlagen (nur Tag + Monat, nie das Jahr)?
     birthdayLookup: a.birthdayLookup === true,
+    // Darf die KI bei Erwähnungen nachsehen, ob der Twitch-Kanal live ist (Titel, Spiel)?
+    liveLookup: a.liveLookup === true,
     name: str(a.name, AI_LIMITS.name).replace(/[\r\n"]/g, ''),
     persona: typeof a.persona === 'string' ? cleanPersona(a.persona) : DEFAULT_PERSONA,
     perMinute: intIn(a.perMinute, AI_LIMITS.perMinute, AI_DEFAULTS.perMinute),

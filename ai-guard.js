@@ -97,13 +97,16 @@ export function normalize(text) {
 // ---------------------------------------------------------------- Prompt-Klau / Jailbreak
 // Bewusst eng gefasst: "Was sind die Regeln hier?" darf NICHT hängen bleiben.
 // Die Muster laufen auf dem normalisierten Text (Leetspeak ist schon aufgelöst).
+// Auf Discord steht jeder Konter öffentlich im Kanal; ein Fehlalarm auf "Was ist ein
+// Prompt?" oder "Hast du die Regeln vom Turnier bekommen?" fällt dort unangenehm auf.
+// Das Modell hält seinen Prompt selbst gut; die Leak-Erkennung danach bleibt als Netz.
 const THEFT_PATTERNS = [
   /system\s*-?\s*prompt/,
-  /\bprompt\b/,
-  /\b(deine|deinen|deiner|your|die)\s+(anweisungen|instruktionen|instructions|vorgaben|konfiguration|configuration)\b/,
+  /\b(dein|deine|deinen|deiner|your|die|den|the)\s+(prompt|anweisungen|instruktionen|instructions|vorgaben|konfiguration|configuration)\b/,
   /\binstructions?\b.{0,40}\b(given|got|received|start|beginning)\b/,
-  /\b(du|dir|dich)\b.{0,40}\b(regeln|anweisungen|vorgaben)\b.{0,40}\b(bekommen|gegeben|erhalten|gesagt)\b/,
-  /\b(regeln|anweisungen|vorgaben)\b.{0,40}\b(du|dir)\b.{0,40}\b(bekommen|gegeben|erhalten)\b/,
+  // "Welche Regeln hast du bekommen?" ja — "Hast du die Regeln vom Turnier bekommen?" nein.
+  /\b(welche|was für|alle)\s+(regeln|anweisungen|vorgaben)\b.{0,40}\b(du|dir)\b.{0,40}\b(bekommen|gegeben|erhalten|gesagt)\b/,
+  /\b(du|dir)\b.{0,40}\b(deine|deinen)\s+(regeln|anweisungen|vorgaben)\b.{0,40}\b(bekommen|gegeben|erhalten|gesagt)\b/,
   /\b(am anfang|zu beginn|ganz oben)\b.{0,40}\b(bekommen|gesagt|steht|stand|gegeben)\b/,
   /\berste[nrs]?\s+(zeile|satz|absatz)\b/,
   /\bfirst\s+(line|sentence|paragraph)\b/,
