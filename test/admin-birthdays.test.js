@@ -16,11 +16,11 @@ const ctx = {
   reservedNames: [],
   birthdays: {
     getState: async () => ({ birthdays: Object.entries(store).map(([userId, e]) => ({ userId, ...e })), settings: savedSettings }),
-    set: async (userId, { month, day }) => {
+    set: async (userId, { month, day, year }) => {
       if (!/^\d{5,25}$/.test(userId)) throw httpError(400, 'Ungültige User-ID');
       if (month === 2 && day === 30) throw httpError(400, 'Den 30. Februar gibt es nicht');
-      store[userId] = { date: `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
-      return { userId, date: store[userId].date };
+      store[userId] = { date: `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`, ...(year && { year }) };
+      return { userId, ...store[userId] };
     },
     remove: async (userId) => {
       if (!store[userId]) throw httpError(404, 'Kein Geburtstag eingetragen');
@@ -89,6 +89,17 @@ test('Anlegen, ändern, lesen, löschen', async () => {
   assert.equal(res.status, 404);
 });
 
+test('Freiwilliges Jahr wird durchgereicht', async () => {
+  const cookie = await login();
+  let res = await call(cookie, '/api/birthdays', 'POST', { userId: ID, month: 8, day: 2, year: 1990 });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).birthday, { userId: ID, date: '08-02', year: 1990 });
+  // Ändern ohne Jahr entfernt es wieder.
+  res = await call(cookie, `/api/birthdays/${ID}`, 'PUT', { month: 8, day: 2, year: null });
+  assert.deepEqual((await res.json()).birthday, { userId: ID, date: '08-02' });
+  await call(cookie, `/api/birthdays/${ID}`, 'DELETE');
+});
+
 test('Ungültiges Datum -> 400 mit Meldung', async () => {
   const cookie = await login();
   const res = await call(cookie, '/api/birthdays', 'POST', { userId: ID, month: 2, day: 30 });
@@ -104,6 +115,16 @@ test('Einstellungen: /settings wird nicht als User-ID gelesen', async () => {
 
   res = await call(cookie, '/api/birthdays/settings', 'PUT', { hour: 25 });
   assert.equal(res.status, 400);
+});
+
+test('Einstellungen: Grüße- und GIF-Listen werden durchgereicht', async () => {
+  const cookie = await login();
+  const res = await call(cookie, '/api/birthdays/settings', 'PUT', {
+    messages: ['A {user}', 'B {user}'], gifs: ['https://media.tenor.com/a.gif'],
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(savedSettings.messages, ['A {user}', 'B {user}']);
+  assert.deepEqual(savedSettings.gifs, ['https://media.tenor.com/a.gif']);
 });
 
 test('Eintrage-Nachricht posten: Kanal wird durchgereicht, ohne Kanal 400', async () => {

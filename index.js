@@ -9,10 +9,11 @@ import { dirname, join } from 'node:path';
 import { loadCommands, saveCommands, safeEqual, TARGET_TOKEN, TARGET_OPTION } from './store.js';
 import {
   loadSettings, saveSettings, normalizeMention, normalizeDistributor, normalizeChatBridge,
-  BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX,
+  BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX, BIRTHDAY_MESSAGES_MAX, BIRTHDAY_GIFS_MAX,
+  parseBirthdayMessages, parseBirthdayGifs, pickRandom,
 } from './settings.js';
 import {
-  loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey,
+  loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
 import { createBirthdayInteractions, BIRTHDAY_COMMAND, birthdayPromptButton } from './birthday-interactions.js';
 import { createBirthdayScheduler } from './birthday-schedule.js';
@@ -451,6 +452,22 @@ function birthdayMentionPrefix() {
   return { text: `<@&${m}>`, allowed: { roles: [m] } };
 }
 
+// Zuletzt verwendeter Gruß/GIF — damit nicht zweimal hintereinander derselbe kommt.
+let lastGreeting;
+let lastGif;
+
+/** Zufälliger Gruß mit eingesetzten Namen. */
+function randomGreeting(names) {
+  lastGreeting = pickRandom(settings.birthday.messages, lastGreeting);
+  return lastGreeting.replaceAll(BIRTHDAY_PLACEHOLDER, names);
+}
+
+/** Zufälliges GIF als Embed (oder keins, wenn die Liste leer ist). */
+function randomGifEmbeds() {
+  lastGif = pickRandom(settings.birthday.gifs, lastGif);
+  return lastGif ? [new EmbedBuilder().setColor(ACCENT_COLOR).setImage(lastGif)] : [];
+}
+
 async function fetchBirthdayChannel() {
   const channelId = birthdayChannelId();
   if (!channelId) throw httpError(400, 'Kein Geburtstags-Kanal konfiguriert');
@@ -486,21 +503,33 @@ async function announceBirthdays(days) {
     }
     if (!present.length) continue;
     pinged.push(...present);
-    const names = joinNames(present.map((id) => `<@${id}>`));
+    const date = parseDayKey(day);
+    // Mit freiwillig angegebenem Jahr kommt das Alter dazu: "<@id> (wird 30)".
+    const names = joinNames(present.map((id) => {
+      const age = ageOn(birthdays[id], date);
+      if (age === null || age < 1) return `<@${id}>`;
+      return belated ? `<@${id}> (ist ${age} geworden)` : `<@${id}> (wird heute ${age})`;
+    }));
     if (belated) {
-      const date = parseDayKey(day);
       lines.push(`🎈 Nachträglich alles Gute an ${names} (Geburtstag am ${formatDate(toDateString(date.getMonth() + 1, date.getDate()))})!`);
     } else {
-      lines.push(settings.birthday.message.replaceAll(BIRTHDAY_PLACEHOLDER, names));
+      lines.push(randomGreeting(names));
     }
   }
   if (!lines.length) return;
 
   const prefix = birthdayMentionPrefix();
   if (prefix.text) lines.unshift(prefix.text);
-  for (const content of chunkLines(lines)) {
+  const chunks = chunkLines(lines);
+  const embeds = randomGifEmbeds();
+  for (const [i, content] of chunks.entries()) {
     // Nur die Geburtstagskinder (+ ggf. die konfigurierte Rolle/@everyone) pingen.
-    await channel.send({ content, allowedMentions: { users: pinged, ...prefix.allowed } });
+    // Das GIF hängt an der letzten Nachricht.
+    await channel.send({
+      content,
+      allowedMentions: { users: pinged, ...prefix.allowed },
+      ...(i === chunks.length - 1 && { embeds }),
+    });
   }
 }
 
@@ -545,6 +574,7 @@ async function getBirthdayState() {
     birthdays: Object.entries(birthdays).map(([userId, e]) => ({
       userId,
       date: e.date,
+      year: e.year ?? null,
       name: byId.get(userId)?.name ?? null, // null = (nicht mehr) auf dem Server
       tag: byId.get(userId)?.tag ?? null,
     })),
@@ -555,21 +585,28 @@ async function getBirthdayState() {
     envChannelId: BIRTHDAY_CHANNEL_ID || null,
     placeholder: BIRTHDAY_PLACEHOLDER,
     messageMax: BIRTHDAY_MESSAGE_MAX,
+    messagesMax: BIRTHDAY_MESSAGES_MAX,
+    gifsMax: BIRTHDAY_GIFS_MAX,
     scheduler: birthdayScheduler.status(),
   };
 }
 
-/** Geburtstag setzen (anlegen oder ändern). Wirft 400 bei ungültigem Datum. */
-async function setBirthday(userId, { month, day } = {}) {
+/**
+ * Geburtstag setzen (anlegen oder ändern). Ersetzt den ganzen Eintrag: ohne year
+ * (leer/null) wird ein vorher gespeichertes Jahr entfernt. Wirft 400 bei ungültigen Daten.
+ */
+async function setBirthday(userId, { month, day, year } = {}) {
   const id = String(userId ?? '');
-  const problem = validateBirthday(id, { month, day });
+  const withYear = year !== undefined && year !== null && year !== '';
+  const problem = validateBirthday(id, { month, day, year: withYear ? year : null });
   if (problem) throw httpError(400, problem);
   const date = toDateString(month, day);
+  const y = withYear ? Number(year) : undefined;
   await mutateBirthdays((current) => ({
     ...current,
-    [id]: { date, addedAt: current[id]?.addedAt ?? new Date().toISOString() },
+    [id]: { date, ...(y !== undefined && { year: y }), addedAt: current[id]?.addedAt ?? new Date().toISOString() },
   }));
-  return { userId: id, date };
+  return { userId: id, date, ...(y !== undefined && { year: y }) };
 }
 
 /** Geburtstag löschen. Wirft 404, wenn keiner eingetragen ist. */
@@ -607,12 +644,14 @@ function setBirthdaySettings(data) {
     if (!Number.isInteger(h) || h < 0 || h > 23) throw httpError(400, 'Uhrzeit muss eine volle Stunde zwischen 0 und 23 sein');
     next.hour = h;
   }
-  if (d.message !== undefined) {
-    const msg = String(d.message ?? '').trim();
-    if (!msg) throw httpError(400, 'Nachricht ist leer');
-    if (msg.length > BIRTHDAY_MESSAGE_MAX) throw httpError(400, `Nachricht darf max ${BIRTHDAY_MESSAGE_MAX} Zeichen haben`);
-    if (!msg.includes(BIRTHDAY_PLACEHOLDER)) throw httpError(400, `${BIRTHDAY_PLACEHOLDER} fehlt — dort erscheint das Geburtstagskind`);
-    next.message = msg;
+  // messages: Liste der Grüße (oder Text, ein Gruß pro Zeile). Altes Einzelfeld
+  // "message" wird weiter angenommen und zur Liste mit einem Gruß.
+  const messages = d.messages !== undefined ? d.messages : d.message !== undefined ? [d.message] : undefined;
+  if (messages !== undefined) {
+    try { next.messages = parseBirthdayMessages(messages); } catch (err) { throw httpError(400, err.message); }
+  }
+  if (d.gifs !== undefined) {
+    try { next.gifs = parseBirthdayGifs(d.gifs); } catch (err) { throw httpError(400, err.message); }
   }
 
   settings = saveSettings(SETTINGS_FILE, { ...settings, birthday: next });
@@ -622,12 +661,11 @@ function setBirthdaySettings(data) {
   return settings.birthday;
 }
 
-/** Probe-Nachricht in den Geburtstags-Kanal (Rechte prüfen). Pingt niemanden. */
+/** Probe-Nachricht in den Geburtstags-Kanal (Rechte prüfen): zufälliger Gruß + GIF. Pingt niemanden. */
 async function testBirthdayPost() {
   const channel = await fetchBirthdayChannel();
-  const content = '🧪 Testnachricht des Geburtstagskalenders:\n' +
-    settings.birthday.message.replaceAll(BIRTHDAY_PLACEHOLDER, '**Testperson**');
-  await channel.send({ content, allowedMentions: { parse: [] } });
+  const content = '🧪 Testnachricht des Geburtstagskalenders:\n' + randomGreeting('**Testperson**');
+  await channel.send({ content, embeds: randomGifEmbeds(), allowedMentions: { parse: [] } });
   return { channel: channel.name ?? channel.id };
 }
 

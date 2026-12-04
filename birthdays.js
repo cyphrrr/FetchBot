@@ -2,8 +2,9 @@
 // reine Kalender-Logik (wer hat wann Geburtstag, welche Tage sind fällig).
 // Bewusst ohne Discord-Bezug, damit Bot, Panel und Tests dieselben Regeln nutzen.
 //
-// Gespeichert wird NUR Tag + Monat (kein Jahr) — datensparsam, kein Alter.
-// Datei: { "<userId>": { "date": "MM-DD", "addedAt": "<ISO>" } }
+// Gespeichert werden Tag + Monat, das Jahr nur, wenn jemand es freiwillig angibt
+// (dann steht das Alter im Glückwunsch).
+// Datei: { "<userId>": { "date": "MM-DD", "year": 1990?, "addedAt": "<ISO>" } }
 //
 // Tage werden in der LOKALEN Zeit des Prozesses gerechnet. Im Container setzt
 // man dafür TZ (z.B. Europe/Berlin), siehe README.
@@ -43,10 +44,11 @@ export function parseDateString(s) {
   return m ? { month: Number(m[1]), day: Number(m[2]) } : null;
 }
 
-/** "MM-DD" -> "24. Dezember" für Anzeigen. */
-export function formatDate(s) {
+/** "MM-DD" (+ optional Jahr) -> "24. Dezember" bzw. "24. Dezember 1990". */
+export function formatDate(s, year) {
   const p = parseDateString(s);
-  return p ? `${p.day}. ${MONTH_NAMES[p.month - 1]}` : String(s);
+  if (!p) return String(s);
+  return `${p.day}. ${MONTH_NAMES[p.month - 1]}${Number.isInteger(year) ? ` ${year}` : ''}`;
 }
 
 /** Lokales Datum -> "YYYY-MM-DD" (Schlüssel für lastRun). */
@@ -62,11 +64,18 @@ export function parseDayKey(key) {
   return dayKey(date) === key ? date : null;
 }
 
+/** Frühestes erlaubtes Geburtsjahr. */
+export const MIN_YEAR = 1900;
+
+const hasYear = (year) => year !== undefined && year !== null && year !== '';
+
 /**
  * Prüft einen Eintrag. Gibt eine deutsche Fehlermeldung zurück oder null.
  * Der 29.02. ist erlaubt (wird in Nicht-Schaltjahren am 28.02. gefeiert).
+ * year ist freiwillig; wenn angegeben: ganze Zahl von MIN_YEAR bis zum aktuellen
+ * Jahr, und ein 29.02. braucht ein Schaltjahr.
  */
-export function validateBirthday(userId, { month, day } = {}) {
+export function validateBirthday(userId, { month, day, year } = {}, now = new Date()) {
   if (!USERID_RULE.test(String(userId ?? ''))) return 'Ungültige User-ID';
   const m = Number(month);
   const d = Number(day);
@@ -74,87 +83,63 @@ export function validateBirthday(userId, { month, day } = {}) {
   if (!Number.isInteger(d) || d < 1 || d > daysInMonth(m)) {
     return `Den ${d || '?'}. ${MONTH_NAMES[m - 1]} gibt es nicht`;
   }
+  if (hasYear(year)) {
+    const y = Number(year);
+    const thisYear = now.getFullYear();
+    if (!Number.isInteger(y) || y < MIN_YEAR || y > thisYear) return `Jahr muss zwischen ${MIN_YEAR} und ${thisYear} liegen`;
+    if (m === 2 && d === 29 && !isLeapYear(y)) return `${y} war kein Schaltjahr — den 29. Februar gab es da nicht`;
+  }
   return null;
 }
 
-// Monatsnamen/-kürzel für die Freitext-Eingabe ("2. August", "2 aug", "3. Mrz").
-const MONTH_ALIASES = new Map([
-  ['jan', 1], ['januar', 1], ['jänner', 1], ['jaenner', 1],
-  ['feb', 2], ['februar', 2],
-  ['mär', 3], ['mar', 3], ['mrz', 3], ['märz', 3], ['maerz', 3],
-  ['apr', 4], ['april', 4],
-  ['mai', 5],
-  ['jun', 6], ['juni', 6],
-  ['jul', 7], ['juli', 7],
-  ['aug', 8], ['august', 8],
-  ['sep', 9], ['sept', 9], ['september', 9],
-  ['okt', 10], ['oktober', 10],
-  ['nov', 11], ['november', 11],
-  ['dez', 12], ['dezember', 12],
-]);
-
-export const INPUT_HINT = 'Bitte Tag und Monat angeben, z.B. 24.12. oder 2. August.';
-
 /**
- * Liest ein Geburtsdatum aus Freitext (Modal-Feld). Bewusst großzügig, weil die
- * Leute schreiben, wie sie wollen — Reihenfolge immer Tag, dann Monat:
- *   "02.08"  "2.8."  "02 08"  "2/8"  "2-8"  "0208"  "2. August"  "2 aug"
- *   "02.08.1990"  "1990-08-02" (ISO)  — ein Jahr wird erkannt und verworfen.
- * Gibt { month, day, hadYear } oder { error } zurück.
+ * Tag aus dem Formular-Feld: nur eine Zahl 1–31 ("2", "02", "2."). Ob es den Tag
+ * im gewählten Monat gibt, prüft danach validateBirthday.
+ * Gibt { day } oder { error } zurück.
  */
-export function parseBirthdayInput(text) {
-  const s = String(text ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  if (!s) return { error: INPUT_HINT };
-
-  let day;
-  let month;
-  let hadYear = false;
-  let m;
-
-  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) {
-    // ISO: Jahr-Monat-Tag
-    [, , month, day] = m;
-    hadYear = true;
-  } else if ((m = /^(\d{1,2})\s?[./\- ]\s?(\d{1,2})(?:\s?[./\- ]\s?(\d{2}|\d{4}))?\.?$/.exec(s))) {
-    [, day, month] = m;
-    hadYear = Boolean(m[3]);
-  } else if ((m = /^(\d{2})(\d{2})$/.exec(s))) {
-    [, day, month] = m; // "0208"
-  } else if ((m = /^(\d{1,2})\.? ?([a-zäöü]+)\.?(?: ?(\d{2}|\d{4}))?$/.exec(s))) {
-    day = m[1];
-    month = MONTH_ALIASES.get(m[2]);
-    hadYear = Boolean(m[3]);
-    if (!month) return { error: `„${m[2]}“ kenne ich nicht als Monat. ${INPUT_HINT}` };
-  } else {
-    return { error: `„${String(text).trim().slice(0, 40)}“ verstehe ich nicht. ${INPUT_HINT}` };
-  }
-
-  day = Number(day);
-  month = Number(month);
-  const problem = validateBirthday('00000', { month, day });
-  if (problem) return { error: `${problem}. ${INPUT_HINT}` };
-  return { month, day, hadYear };
+export function parseDayInput(text) {
+  const s = String(text ?? '').trim().replace(/\.$/, '');
+  if (!/^\d{1,2}$/.test(s)) return { error: 'Beim Tag bitte nur eine Zahl eintragen, z.B. 24.' };
+  return { day: Number(s) };
 }
 
-/** "MM-DD" -> "24.12." für das vorausgefüllte Modal-Feld. */
-export function toInputString(date) {
-  const p = parseDateString(date);
-  return p ? `${pad(p.day)}.${pad(p.month)}.` : '';
+/**
+ * Freiwilliges Jahr aus dem Formular-Feld. Leer = kein Jahr. Vierstellig ("1990")
+ * oder zweistellig ("90" -> 1990, "05" -> 2005: was nicht in der Zukunft liegt).
+ * Gibt { year } (null = keins) oder { error } zurück.
+ */
+export function parseYearInput(text, now = new Date()) {
+  const s = String(text ?? '').trim();
+  if (!s) return { year: null };
+  if (/^\d{4}$/.test(s)) return { year: Number(s) };
+  if (/^\d{2}$/.test(s)) {
+    const yy = Number(s);
+    const century = yy <= now.getFullYear() % 100 ? 2000 : 1900;
+    return { year: century + yy };
+  }
+  return { error: 'Beim Jahr bitte eine Jahreszahl eintragen, z.B. 1990 — oder das Feld leer lassen.' };
+}
+
+/** Alter am gegebenen (lokalen) Tag, oder null ohne Jahr. */
+export function ageOn(entry, date) {
+  return Number.isInteger(entry?.year) ? date.getFullYear() - entry.year : null;
 }
 
 /** Reduziert einen gespeicherten Eintrag auf die bekannten Felder. */
 export function normalizeBirthday(entry) {
+  const year = Number(entry.year);
   return {
     date: String(entry.date),
+    ...(hasYear(entry.year) && Number.isInteger(year) && { year }),
     addedAt: typeof entry.addedAt === 'string' ? entry.addedAt : new Date().toISOString(),
   };
 }
 
-/** Prüft einen gespeicherten Eintrag (userId + {date}). */
+/** Prüft einen gespeicherten Eintrag (userId + {date, year?}). */
 function validateStored(userId, entry) {
   const p = parseDateString(entry?.date);
   if (!p) return 'Datum muss im Format MM-DD sein';
-  return validateBirthday(userId, p);
+  return validateBirthday(userId, { ...p, year: entry.year });
 }
 
 /**

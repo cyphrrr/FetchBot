@@ -120,15 +120,103 @@ export function normalizeChatBridge(raw) {
 }
 
 // --- Geburtstagskalender ---
-// { channelId, mention, hour, message, lastRun, promptChannelId, promptMessageId }
-// — wohin und wann gratuliert wird, plus wo die Eintrage-Nachricht steht.
+// { channelId, mention, hour, messages, gifs, lastRun, promptChannelId, promptMessageId }
+// — wohin und wann gratuliert wird, mit welchen Grüßen/GIFs (je Ansage zufällig
+// einer), plus wo die Eintrage-Nachricht steht.
 // Die Geburtstage selbst liegen in birthdays.json, hier nur Einstellung + Zustand.
 // lastRun ("YYYY-MM-DD") ist der zuletzt erledigte Tag: Grundlage dafür, dass
 // nichts doppelt und nichts verpasst wird (siehe birthday-schedule.js).
 export const BIRTHDAY_PLACEHOLDER = '{user}';
-export const BIRTHDAY_DEFAULT_MESSAGE = '🎉 Alles Gute zum Geburtstag, {user}! 🎂';
 export const BIRTHDAY_DEFAULT_HOUR = 9;
 export const BIRTHDAY_MESSAGE_MAX = 1500;
+export const BIRTHDAY_MESSAGES_MAX = 30;
+export const BIRTHDAY_GIFS_MAX = 50;
+const GIF_URL_MAX = 500;
+
+// Formuliert so, dass sie auch mit mehreren Namen passen ("@A und @B").
+export const BIRTHDAY_DEFAULT_MESSAGES = [
+  '🎉 Alles Gute zum Geburtstag, {user}! 🎂',
+  '🎂 Happy Birthday, {user}! Lasst euch heute ordentlich feiern! 🥳',
+  '🥳 Geburtstag! {user} — Kuchen für alle und die besten Wünsche von uns! 🍰',
+  '🎈 Hoch die Tassen auf {user}! Alles Liebe zum Geburtstag! 🎉',
+  '🎁 Herzlichen Glückwunsch, {user}! Auf ein großartiges neues Lebensjahr! ✨',
+  '🍰 Heute wird gefeiert: Alles Gute zum Geburtstag, {user}! 🎊',
+  '🎊 Geburtstagsalarm! {user}, wir wünschen einen richtig schönen Tag! 🎂',
+  '✨ Die ganze Community gratuliert {user} zum Geburtstag! 🎉',
+];
+
+// Start-Auswahl (Giphy, direkte Bild-Links). Im Panel frei änderbar.
+export const BIRTHDAY_DEFAULT_GIFS = [
+  'VyB31XTqZNJhFRZNyl', // Torte mit Kerzen und Ballons
+  'TSpM3iivfaVfH5zjAC', // Party-Hamster mit Hütchen
+  '3ohhwmQ0xIg8W3pHd6', // Schriftzug vor Feuerwerk
+  's4LzrsdXzm9MYVSzw8', // tanzende Katze auf einer Party
+  'OXY6TyrhUNdlu', // Hund auf dem Trampolin
+  'TbyAOtYa4ywrSpvjtm', // "Have a happy birthday"
+  'NspG4nRIcgUO35f40p', // Schriftzug mit Konfetti
+].map((id) => `https://media.giphy.com/media/${id}/giphy.gif`);
+
+/** Rohe Liste (Array oder Text mit einem Eintrag pro Zeile) -> getrimmte, nicht-leere Zeilen. */
+function toLines(raw) {
+  const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/\r?\n/) : [];
+  return list.map((v) => String(v ?? '').trim()).filter(Boolean);
+}
+
+/**
+ * Grüße streng prüfen (Panel). Wirft mit deutscher Meldung. Doppelte fliegen raus.
+ * Jeder Gruß braucht {user} — dort erscheint das Geburtstagskind.
+ */
+export function parseBirthdayMessages(raw) {
+  const list = [...new Set(toLines(raw))];
+  if (!list.length) throw new Error('Mindestens ein Gruß wird gebraucht');
+  if (list.length > BIRTHDAY_MESSAGES_MAX) throw new Error(`Höchstens ${BIRTHDAY_MESSAGES_MAX} Grüße`);
+  list.forEach((msg, i) => {
+    if (msg.length > BIRTHDAY_MESSAGE_MAX) throw new Error(`Gruß ${i + 1} ist länger als ${BIRTHDAY_MESSAGE_MAX} Zeichen`);
+    if (!msg.includes(BIRTHDAY_PLACEHOLDER)) throw new Error(`Gruß ${i + 1}: ${BIRTHDAY_PLACEHOLDER} fehlt — dort erscheint das Geburtstagskind`);
+  });
+  return list;
+}
+
+/**
+ * Ein GIF-Link -> direkte Bild-URL, die Discord im Embed anzeigt, oder null.
+ *   - Giphy-Seite (giphy.com/gifs/name-ID) -> media.giphy.com/media/ID/giphy.gif
+ *   - sonst: https-Link, der direkt auf ein Bild zeigt (.gif/.webp/.png/.jpg),
+ *     z.B. media.tenor.com/... oder media.giphy.com/...
+ */
+export function normalizeGifUrl(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || s.length > GIF_URL_MAX) return null;
+  let url;
+  try { url = new URL(s); } catch { return null; }
+  if (url.protocol !== 'https:') return null;
+  const giphyPage = /^(?:www\.)?giphy\.com$/.test(url.hostname) && /^\/gifs\/(?:[\w-]*-)?([A-Za-z0-9]+)\/?$/.exec(url.pathname);
+  if (giphyPage) return `https://media.giphy.com/media/${giphyPage[1]}/giphy.gif`;
+  if (/\.(gif|webp|png|jpe?g)$/i.test(url.pathname)) return url.href;
+  return null;
+}
+
+/** GIF-Links streng prüfen (Panel). Leer ist erlaubt (= ohne GIF). Wirft bei unbrauchbaren Links. */
+export function parseBirthdayGifs(raw) {
+  const lines = toLines(raw);
+  const out = [];
+  lines.forEach((line, i) => {
+    const url = normalizeGifUrl(line);
+    if (!url) throw new Error(`GIF ${i + 1} ist kein direkter Bild-Link (https, endet auf .gif) und keine Giphy-Seite: ${line.slice(0, 80)}`);
+    if (!out.includes(url)) out.push(url);
+  });
+  if (out.length > BIRTHDAY_GIFS_MAX) throw new Error(`Höchstens ${BIRTHDAY_GIFS_MAX} GIFs`);
+  return out;
+}
+
+/**
+ * Zufällig einen Eintrag wählen; nach Möglichkeit nicht denselben wie `avoid`
+ * (damit nicht zweimal hintereinander derselbe Gruß kommt).
+ */
+export function pickRandom(list, avoid = undefined, random = Math.random) {
+  if (!list?.length) return undefined;
+  const pool = list.length > 1 && list.includes(avoid) ? list.filter((v) => v !== avoid) : list;
+  return pool[Math.floor(random() * pool.length)];
+}
 
 /**
  * Prüft/normalisiert die Geburtstags-Einstellung. Tolerant (wirft nicht) — eine
@@ -141,7 +229,14 @@ export function normalizeBirthdaySettings(raw) {
   let mention;
   try { mention = normalizeMention(b.mention); } catch { mention = MENTION_OFF; }
   const hour = Number(b.hour);
-  const message = str(b.message, BIRTHDAY_MESSAGE_MAX);
+  // Tolerant: unbrauchbare Einträge fallen raus statt den Start zu blockieren.
+  // Alte settings.json mit einem einzelnen "message": die bleibt als erster Gruß,
+  // die Start-Auswahl kommt dazu (sonst gäbe es nach dem Update keine Abwechslung).
+  const legacy = !Array.isArray(b.messages) && typeof b.message === 'string' && b.message.trim();
+  const messages = toLines(Array.isArray(b.messages) ? b.messages : legacy ? [b.message, ...BIRTHDAY_DEFAULT_MESSAGES] : [])
+    .filter((m) => m.length <= BIRTHDAY_MESSAGE_MAX && m.includes(BIRTHDAY_PLACEHOLDER))
+    .slice(0, BIRTHDAY_MESSAGES_MAX);
+  const gifs = [...new Set(toLines(b.gifs).map(normalizeGifUrl).filter(Boolean))].slice(0, BIRTHDAY_GIFS_MAX);
   const lastRun = str(b.lastRun, 10);
   const snowflake = (v) => { const s = str(v, 30); return /^\d{5,25}$/.test(s) ? s : ''; };
   return {
@@ -152,7 +247,10 @@ export function normalizeBirthdaySettings(raw) {
     promptMessageId: snowflake(b.promptMessageId),
     mention,
     hour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : BIRTHDAY_DEFAULT_HOUR,
-    message: message || BIRTHDAY_DEFAULT_MESSAGE,
+    messages: messages.length ? [...new Set(messages)] : [...BIRTHDAY_DEFAULT_MESSAGES],
+    // Kein "gifs"-Feld = frische/alte Installation -> Start-Auswahl. Eine bewusst
+    // geleerte Liste ([]) bleibt leer (dann ohne GIF).
+    gifs: Array.isArray(b.gifs) ? gifs : [...BIRTHDAY_DEFAULT_GIFS],
     lastRun: /^\d{4}-\d{2}-\d{2}$/.test(lastRun) ? lastRun : '',
   };
 }

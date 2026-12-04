@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MessageFlags } from 'discord.js';
-import { createBirthdayInteractions, BD_ID } from '../birthday-interactions.js';
+import { createBirthdayInteractions, BD_ID, BD_FIELD } from '../birthday-interactions.js';
 
 const USER = '111111111111111111';
 
@@ -14,9 +14,9 @@ function setup({ stored = {}, announcing = true } = {}) {
   const logs = [];
   const handle = createBirthdayInteractions({
     getBirthday: (id) => store[id],
-    setBirthday: async (id, { month, day }) => {
-      store[id] = { date: `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
-      return { date: store[id].date };
+    setBirthday: async (id, { month, day, year }) => {
+      store[id] = { date: `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`, ...(year && { year }) };
+      return { ...store[id] };
     },
     deleteBirthday: async (id) => {
       if (!store[id]) throw Object.assign(new Error('Kein Geburtstag eingetragen'), { httpStatus: 404 });
@@ -28,8 +28,11 @@ function setup({ stored = {}, announcing = true } = {}) {
   return { handle, store, logs };
 }
 
-/** Fake-Interaktion. kind: 'command' | 'button' | 'modal'. */
-function fake(kind, { customId, commandName = 'geburtstag', value } = {}) {
+/**
+ * Fake-Interaktion. kind: 'command' | 'button' | 'modal'.
+ * form = { tag, monat, jahr } wie im Formular eingegeben (monat = gewählter Wert).
+ */
+function fake(kind, { customId, commandName = 'geburtstag', form = {} } = {}) {
   const calls = [];
   const i = {
     user: { id: USER },
@@ -40,7 +43,10 @@ function fake(kind, { customId, commandName = 'geburtstag', value } = {}) {
     isChatInputCommand: () => kind === 'command',
     isButton: () => kind === 'button',
     isModalSubmit: () => kind === 'modal',
-    fields: { getTextInputValue: () => value },
+    fields: {
+      getTextInputValue: (id) => form[id] ?? '',
+      getStringSelectValues: (id) => (form[id] ? [String(form[id])] : []),
+    },
     showModal: async (m) => { calls.push({ type: 'modal', data: m.toJSON() }); },
     reply: async (r) => { i.replied = true; calls.push({ type: 'reply', ...r }); },
     update: async (r) => { calls.push({ type: 'update', ...r }); },
@@ -50,7 +56,16 @@ function fake(kind, { customId, commandName = 'geburtstag', value } = {}) {
 
 const buttonIds = (call) => call.components.flatMap((row) => row.toJSON().components.map((c) => c.custom_id));
 const buttonLabels = (call) => call.components.flatMap((row) => row.toJSON().components.map((c) => c.label));
-const prefill = (call) => call.data.components[0].component.value;
+/** Vorausgefüllte Werte des Formulars: Tag, gewählter Monat, Jahr. */
+const prefill = (call) => {
+  const [day, month, year] = call.data.components.map((c) => c.component);
+  return {
+    day: day.value,
+    month: month.options.find((o) => o.default)?.value,
+    year: year.value,
+  };
+};
+const modal = (form) => ({ customId: BD_ID.modal, form });
 
 test('Ohne Eintrag: /geburtstag öffnet direkt das leere Formular', async () => {
   const { handle } = setup();
@@ -59,7 +74,16 @@ test('Ohne Eintrag: /geburtstag öffnet direkt das leere Formular', async () => 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].type, 'modal');
   assert.equal(calls[0].data.custom_id, BD_ID.modal);
-  assert.equal(prefill(calls[0]), undefined);
+  assert.deepEqual(prefill(calls[0]), { day: undefined, month: undefined, year: undefined });
+  // Tag (Zahl), Monat (Auswahl mit 12 Monaten), Jahr (freiwillig)
+  const [day, month, year] = calls[0].data.components.map((c) => c.component);
+  assert.equal(day.custom_id, BD_FIELD.day);
+  assert.equal(day.required, true);
+  assert.equal(month.custom_id, BD_FIELD.month);
+  assert.equal(month.options.length, 12);
+  assert.equal(month.options[7].label, 'August');
+  assert.equal(year.custom_id, BD_FIELD.year);
+  assert.equal(year.required, false);
 });
 
 test('Mit Eintrag: /geburtstag zeigt Übersicht mit Ändern und Entfernen (nur für mich)', async () => {
@@ -90,12 +114,22 @@ test('Ändern öffnet das Formular mit dem gespeicherten Datum', async () => {
   const { i, calls } = fake('button', { customId: BD_ID.edit });
   await handle(i);
   assert.equal(calls[0].type, 'modal');
-  assert.equal(prefill(calls[0]), '02.08.');
+  assert.deepEqual(prefill(calls[0]), { day: '2', month: '8', year: undefined });
+});
+
+test('Ändern mit gespeichertem Jahr: Jahr ist vorausgefüllt, Übersicht nennt es', async () => {
+  const { handle } = setup({ stored: { [USER]: { date: '08-02', year: 1990 } } });
+  const a = fake('button', { customId: BD_ID.edit });
+  await handle(a.i);
+  assert.deepEqual(prefill(a.calls[0]), { day: '2', month: '8', year: '1990' });
+  const b = fake('command');
+  await handle(b.i);
+  assert.match(b.calls[0].content, /2\. August 1990/);
 });
 
 test('Formular absenden: speichert und bestätigt ausgeschrieben', async () => {
   const { handle, store } = setup();
-  const { i, calls } = fake('modal', { customId: BD_ID.modal, value: '02 08' });
+  const { i, calls } = fake('modal', modal({ tag: '2', monat: '8' }));
   await handle(i);
   assert.deepEqual(store[USER], { date: '08-02' });
   assert.match(calls[0].content, /Gespeichert: \*\*2\. August\*\*/);
@@ -103,23 +137,38 @@ test('Formular absenden: speichert und bestätigt ausgeschrieben', async () => {
   assert.deepEqual(buttonIds(calls[0]), [BD_ID.edit, BD_ID.remove]);
 });
 
-test('Formular mit Jahr: Hinweis, dass das Jahr nicht gespeichert wird', async () => {
-  const { handle } = setup();
-  const { i, calls } = fake('modal', { customId: BD_ID.modal, value: '02.08.1990' });
+test('Formular mit Jahr: wird gespeichert und genannt', async () => {
+  const { handle, store } = setup();
+  const { i, calls } = fake('modal', modal({ tag: '02', monat: '8', jahr: '1990' }));
   await handle(i);
-  assert.match(calls[0].content, /Jahr speichere ich nicht/);
+  assert.deepEqual(store[USER], { date: '08-02', year: 1990 });
+  assert.match(calls[0].content, /Gespeichert: \*\*2\. August 1990\*\*/);
+});
+
+test('Formular mit falschem Jahr oder Tag: verständliche Meldung, nichts gespeichert', async () => {
+  for (const [form, msg] of [
+    [{ tag: '2', monat: '8', jahr: 'neunzig' }, /Jahreszahl/],
+    [{ tag: '29', monat: '2', jahr: '1990' }, /kein Schaltjahr/],
+    [{ tag: 'zwei', monat: '8' }, /nur eine Zahl/],
+  ]) {
+    const { handle, store } = setup();
+    const { i, calls } = fake('modal', modal(form));
+    await handle(i);
+    assert.equal(store[USER], undefined);
+    assert.match(calls[0].content, msg);
+  }
 });
 
 test('Formular ohne eingerichteten Kanal: Hinweis', async () => {
   const { handle } = setup({ announcing: false });
-  const { i, calls } = fake('modal', { customId: BD_ID.modal, value: '1.1.' });
+  const { i, calls } = fake('modal', modal({ tag: '1', monat: '1' }));
   await handle(i);
   assert.match(calls[0].content, /noch nicht eingerichtet/);
 });
 
 test('Formular mit Unsinn: nichts gespeichert, Fehlermeldung mit "Nochmal eingeben"', async () => {
   const { handle, store } = setup();
-  const { i, calls } = fake('modal', { customId: BD_ID.modal, value: '31.02.' });
+  const { i, calls } = fake('modal', modal({ tag: '31', monat: '2' }));
   await handle(i);
   assert.equal(store[USER], undefined);
   assert.match(calls[0].content, /31\. Februar/);
@@ -160,7 +209,7 @@ test('Fehler beim Speichern: Meldung an den User, Bot läuft weiter', async () =
     isAnnouncing: () => true,
     log: () => {},
   });
-  const { i, calls } = fake('modal', { customId: BD_ID.modal, value: '24.12.' });
+  const { i, calls } = fake('modal', modal({ tag: '24', monat: '12' }));
   assert.equal(await handle(i), true);
   assert.match(calls[0].content, /nicht geklappt/);
 });
