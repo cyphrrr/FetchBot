@@ -358,6 +358,19 @@ npm install && npm test
 Runs the bridge's text conversion, the Twitch login and the full bridge flow against a
 simulated Twitch and Discord (no network), plus the panel's bridge API.
 
+`test/startup.test.js` is a startup smoke test: it launches `node index.js` as a real
+process with fake credentials and a temporary data directory, and waits for
+`[http] Endpoint lauscht auf Port`. That line only appears once all top-level code has
+run, so a `ReferenceError`, `TypeError`, `SyntaxError` or missing module at startup fails
+the test. It runs twice: with only `DISCORD_BOT_TOKEN`, and with every optional feature
+switched on (Twitch, panel, chat bridge, AI voice, birthday channel). The Discord login
+with the fake token fails afterwards, as expected; no network is needed. Errors inside
+event handlers or callbacks that only run later (e.g. after the Discord login) are not
+covered.
+
+GitHub Actions runs `npm test` on every pull request and on every push to `main`
+(`.github/workflows/test.yml`).
+
 ## White-label / branding
 
 Nothing is hardwired to a specific brand:

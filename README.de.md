@@ -368,6 +368,19 @@ npm install && npm test
 Testet die Text-Umwandlung der Brücke, den Twitch-Login und den kompletten Brücken-Ablauf
 gegen ein simuliertes Twitch und Discord (ohne Netzwerk) sowie die Brücken-API des Panels.
 
+`test/startup.test.js` ist ein Starttest: Er startet `node index.js` als echten Prozess
+mit Fake-Zugangsdaten und einem temporären Datenverzeichnis und wartet auf
+`[http] Endpoint lauscht auf Port`. Diese Zeile erscheint erst, wenn der gesamte
+Top-Level-Code durchgelaufen ist; ein `ReferenceError`, `TypeError`, `SyntaxError` oder ein
+fehlendes Modul beim Start macht den Test rot. Er läuft zweimal: nur mit
+`DISCORD_BOT_TOKEN` und mit allen optionalen Funktionen (Twitch, Panel, Chat-Brücke,
+KI-Stimme, Geburtstagskanal). Der Discord-Login mit dem Fake-Token scheitert danach
+erwartbar; Netzwerk ist nicht nötig. Nicht abgedeckt sind Fehler in Event-Handlern und
+Callbacks, die erst später laufen (z. B. nach dem Discord-Login).
+
+GitHub Actions führt `npm test` bei jedem Pull Request und jedem Push auf `main` aus
+(`.github/workflows/test.yml`).
+
 ## White-label / Branding
 
 Nichts ist auf eine bestimmte Marke festgelegt:
