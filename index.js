@@ -16,6 +16,7 @@ import {
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
 import { cleanPersona } from './ai-prompt.js';
+import { botMentionKind, mentionText } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
@@ -442,20 +443,6 @@ if (bridge) {
 
 // --- KI-Stimme: Antwort auf @Erwähnung ---
 
-/**
- * Text der Nachricht ohne die Erwähnung des Bots; andere Erwähnungen, Kanäle,
- * Rollen und Custom-Emojis werden zu lesbaren Namen (@Lena, #allgemein, :hype:).
- */
-function mentionText(message) {
-  const m = message.mentions;
-  return message.content
-    .replace(new RegExp(`<@!?${client.user.id}>`, 'g'), ' ')
-    .replace(/<@!?(\d+)>/g, (_, id) => '@' + (m.members?.get(id)?.displayName ?? m.users.get(id)?.username ?? 'jemand'))
-    .replace(/<@&(\d+)>/g, (_, id) => '@' + (m.roles.get(id)?.name ?? 'Rolle'))
-    .replace(/<#(\d+)>/g, (_, id) => '#' + (m.channels.get(id)?.name ?? 'kanal'))
-    .replace(/<a?:(\w+):\d+>/g, ':$1:');
-}
-
 /** Hat jemand auf eine Nachricht des Bots geantwortet? Dann deren Text als Kontext. */
 async function repliedBotText(message) {
   if (!message.reference?.messageId) return null;
@@ -469,15 +456,26 @@ async function handleAiMention(message) {
   if (!ai || !settings.ai.mentionReplies) return;
   // Nur echte Menschen auf dem Server; Webhooks (auch die der Chat-Brücke) nie.
   if (!message.guild || message.author?.bot || message.webhookId || message.system) return;
-  // Direkte Erwähnung oder Antwort (mit Ping) auf eine Bot-Nachricht; @everyone und Rollen zählen nicht.
-  if (!client.user || !message.mentions.has(client.user, { ignoreEveryone: true, ignoreRoles: true })) return;
+  // Direkte Erwähnung, Antwort mit Ping oder die eigene Bot-Rolle (siehe ai-mention.js).
+  if (!client.user) return;
+  const botRoleId = message.guild.members.me?.roles.botRole?.id ?? null;
+  const kind = botMentionKind(message, client.user.id, botRoleId);
+  if (!kind) return;
+
+  const text = mentionText(message, client.user.id, botRoleId);
+  // Ohne "Message Content Intent" liefert Discord den Text nur bei direkter
+  // Erwähnung des Bots sicher mit. Kommt eine Rollen-Erwähnung leer an, im Log
+  // sichtbar machen statt rätseln.
+  if (kind === 'rolle' && !message.content) {
+    console.log('[ki] erwähnung: über die Bot-Rolle, aber ohne Text — ggf. "Message Content Intent" nötig');
+  }
 
   try {
     await message.channel.sendTyping?.().catch(() => {});
     const result = await ai.reply({
       userId: message.author.id,
       authorName: message.member?.displayName ?? message.author.username,
-      text: mentionText(message).trim(),
+      text,
       repliedBotText: await repliedBotText(message),
     });
     if (!result.text) {
