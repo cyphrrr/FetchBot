@@ -77,6 +77,71 @@ export function validateBirthday(userId, { month, day } = {}) {
   return null;
 }
 
+// Monatsnamen/-kürzel für die Freitext-Eingabe ("2. August", "2 aug", "3. Mrz").
+const MONTH_ALIASES = new Map([
+  ['jan', 1], ['januar', 1], ['jänner', 1], ['jaenner', 1],
+  ['feb', 2], ['februar', 2],
+  ['mär', 3], ['mar', 3], ['mrz', 3], ['märz', 3], ['maerz', 3],
+  ['apr', 4], ['april', 4],
+  ['mai', 5],
+  ['jun', 6], ['juni', 6],
+  ['jul', 7], ['juli', 7],
+  ['aug', 8], ['august', 8],
+  ['sep', 9], ['sept', 9], ['september', 9],
+  ['okt', 10], ['oktober', 10],
+  ['nov', 11], ['november', 11],
+  ['dez', 12], ['dezember', 12],
+]);
+
+export const INPUT_HINT = 'Bitte Tag und Monat angeben, z.B. 24.12. oder 2. August.';
+
+/**
+ * Liest ein Geburtsdatum aus Freitext (Modal-Feld). Bewusst großzügig, weil die
+ * Leute schreiben, wie sie wollen — Reihenfolge immer Tag, dann Monat:
+ *   "02.08"  "2.8."  "02 08"  "2/8"  "2-8"  "0208"  "2. August"  "2 aug"
+ *   "02.08.1990"  "1990-08-02" (ISO)  — ein Jahr wird erkannt und verworfen.
+ * Gibt { month, day, hadYear } oder { error } zurück.
+ */
+export function parseBirthdayInput(text) {
+  const s = String(text ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!s) return { error: INPUT_HINT };
+
+  let day;
+  let month;
+  let hadYear = false;
+  let m;
+
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s))) {
+    // ISO: Jahr-Monat-Tag
+    [, , month, day] = m;
+    hadYear = true;
+  } else if ((m = /^(\d{1,2})\s?[./\- ]\s?(\d{1,2})(?:\s?[./\- ]\s?(\d{2}|\d{4}))?\.?$/.exec(s))) {
+    [, day, month] = m;
+    hadYear = Boolean(m[3]);
+  } else if ((m = /^(\d{2})(\d{2})$/.exec(s))) {
+    [, day, month] = m; // "0208"
+  } else if ((m = /^(\d{1,2})\.? ?([a-zäöü]+)\.?(?: ?(\d{2}|\d{4}))?$/.exec(s))) {
+    day = m[1];
+    month = MONTH_ALIASES.get(m[2]);
+    hadYear = Boolean(m[3]);
+    if (!month) return { error: `„${m[2]}“ kenne ich nicht als Monat. ${INPUT_HINT}` };
+  } else {
+    return { error: `„${String(text).trim().slice(0, 40)}“ verstehe ich nicht. ${INPUT_HINT}` };
+  }
+
+  day = Number(day);
+  month = Number(month);
+  const problem = validateBirthday('00000', { month, day });
+  if (problem) return { error: `${problem}. ${INPUT_HINT}` };
+  return { month, day, hadYear };
+}
+
+/** "MM-DD" -> "24.12." für das vorausgefüllte Modal-Feld. */
+export function toInputString(date) {
+  const p = parseDateString(date);
+  return p ? `${pad(p.day)}.${pad(p.month)}.` : '';
+}
+
 /** Reduziert einen gespeicherten Eintrag auf die bekannten Felder. */
 export function normalizeBirthday(entry) {
   return {

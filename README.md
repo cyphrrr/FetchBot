@@ -154,12 +154,12 @@ hands out.
 
 ## Birthday calendar
 
-Members manage their own birthday with **`/geburtstag`** (replies are only visible to
-them):
-
-- `/geburtstag setzen tag:<1–31> monat:<month>` — add or change
-- `/geburtstag anzeigen` — show what's stored
-- `/geburtstag entfernen` — delete
+Members manage their own birthday with **`/geburtstag`** — a single command without
+options that opens a small form with one field (pre-filled if a date is stored). The
+field accepts almost any way of writing day + month, always day first: `24.12.`, `2.8`,
+`02 08`, `2/8`, `0208`, `2. August`, `2 aug`; a year (`02.08.1990`) is recognised and
+dropped. The reply (only visible to the member) spells the date out ("2. August") so
+typos are obvious, and has **Ändern** / **Entfernen** buttons.
 
 Only **day and month** are stored — no year, no age. The data lives in
 `data/birthdays.json`. In the panel under **Geburtstage** you pick the channel, an

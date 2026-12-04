@@ -154,12 +154,13 @@ Bot-Rolle über jeder vergebenen Rolle.
 
 ## Geburtstagskalender
 
-Mitglieder pflegen ihren Geburtstag selbst mit **`/geburtstag`** (Antworten sieht nur
-die Person selbst):
-
-- `/geburtstag setzen tag:<1–31> monat:<Monat>` — eintragen oder ändern
-- `/geburtstag anzeigen` — zeigt den Eintrag
-- `/geburtstag entfernen` — löscht ihn
+Mitglieder pflegen ihren Geburtstag selbst mit **`/geburtstag`** — ein einziger Befehl
+ohne Optionen, der ein kleines Formular mit einem Feld öffnet (vorausgefüllt, wenn schon
+etwas eingetragen ist). Das Feld versteht fast jede Schreibweise, immer erst Tag, dann
+Monat: `24.12.`, `2.8`, `02 08`, `2/8`, `0208`, `2. August`, `2 aug`; ein Jahr
+(`02.08.1990`) wird erkannt und verworfen. Die Antwort (sieht nur die Person selbst)
+schreibt das Datum aus („2. August“), damit Vertipper auffallen, und hat die Knöpfe
+**Ändern** / **Entfernen**.
 
 Gespeichert werden nur **Tag und Monat** — kein Jahr, kein Alter. Die Daten liegen in
 `data/birthdays.json`. Im Panel unter **Geburtstage** wählst du Kanal, optionalen
