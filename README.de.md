@@ -34,6 +34,7 @@ Ein kleiner Discord-Bot mit Browser-Admin-Panel:
 | Twitch-`/live`-Befehl | dazu `TWITCH_CLIENT_ID/SECRET/LOGIN` |
 | Twitch-Live-Post (`/notify`) | dazu `DISCORD_CHANNEL_ID` + externer Poller (z.B. n8n) |
 | Chat-Brücke Twitch ↔ Discord | `/live`-Werte + `TWITCH_REDIRECT_URI` + Panel + **Message Content Intent** + Twitch-Bot-Account |
+| KI-Stimme (Erwähnungen, Geburtstage, Live-Satz) | `ANTHROPIC_API_KEY` + Panel (pro Funktion einschalten) |
 
 ## Schnellstart
 
@@ -202,6 +203,42 @@ Grüße und sieben Party-GIFs von Giphy hinterlegt.
 
 `TZ` ist wichtig: im Container steht sie per compose auf `Europe/Berlin`. Ohne Kanal
 sammelt der Kalender nur Einträge.
+
+## Optional: KI-Stimme (Claude API)
+
+Mit `ANTHROPIC_API_KEY` bekommt der Bot eine eigene Stimme (Standard-Modell: Claude
+Haiku 5.5, `AI_MODEL` zum Überschreiben). Im Panel unter **KI-Stimme** einzeln
+einschaltbar (Standard: alles aus):
+
+- **Antwort auf @Erwähnung** — wer den Bot erwähnt (oder mit Ping auf ihn antwortet),
+  bekommt eine kurze Antwort im eingestellten Charakter. Niemand wird gepingt.
+- **Geburtstagsgrüße** — die KI schreibt eine Vorlage mit `{user}`; es gehen **keine**
+  Namen, IDs oder Alter an die API.
+- **Live-Ansage** — ein Satz aus Stream-Titel und Spiel (max. ~4 s, sonst der feste Text).
+
+Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
+man will (leer = Discord-Name). Kosten deckelt ein Tageslimit, Spam ein Limit pro Person.
+
+**Schutz gegen Prompt Injection** (nach dem Vorbild eines erprobten Party-Chatbots):
+
+- **Vor dem Modell:** Ratenlimit, Längenlimit (300 Zeichen), Wortliste (Hass → neutrale
+  Antwort + 10 min ignoriert), Prompt-Klau-/Jailbreak-Muster → fester Konter. In beiden
+  Fällen sieht das Modell die Nachricht nie. Auch Anzeigenamen werden geprüft.
+- **Im Prompt:** Die Sicherheitsregeln stehen fest im Code (`ai-prompt.js`), nicht im
+  Panel. Persona, Nachricht, Anzeigename und Stream-Daten stehen in `<<<…>>>`-Blöcken, die
+  vorher aus den Daten entfernt werden — niemand kann einen Block vorzeitig schließen.
+- **Nach dem Modell:** Wortliste auf die Antwort, Leak-Erkennung (6 Wörter am Stück aus
+  den Anweisungen oder verräterische Begriffe → verworfen), Links/@everyone/Rollenpings
+  werden entfernt.
+- Geloggt wird nur ein Kennzeichen (`ok`, `prompt_klau`, `hass`, `leak_gefiltert` …),
+  nie der Text.
+
+Die Wortliste liegt als `data/ai-wortliste.txt` (beim ersten Start aus `ai-wortliste.txt`
+angelegt) und ist im Panel bearbeitbar. Unter **Testen** lässt sich jede Nachricht durch
+den kompletten Ablauf schicken, ohne etwas zu posten.
+
+Kein privilegierter Intent nötig: Discord liefert den Inhalt von Nachrichten, die den Bot
+erwähnen, auch ohne „Message Content Intent".
 
 ## Optional: Twitch-Live-Benachrichtigungen
 

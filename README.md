@@ -35,6 +35,7 @@ A small Discord bot with a browser admin panel:
 | Twitch `/live` command | above + `TWITCH_CLIENT_ID/SECRET/LOGIN` |
 | Twitch go-live post (`/notify`) | above + `DISCORD_CHANNEL_ID` + an external poller (e.g. n8n) |
 | Twitch ↔ Discord chat bridge | `/live` values + `TWITCH_REDIRECT_URI` + panel + **Message Content Intent** + a Twitch bot account |
+| AI voice (mentions, birthdays, go-live line) | `ANTHROPIC_API_KEY` + panel (switched on per feature) |
 
 ## Quick start
 
@@ -201,6 +202,37 @@ the box there are eight greetings and seven party GIFs from Giphy.
 
 `TZ` matters: in the container it defaults to `Europe/Berlin` (compose). Without a channel
 the calendar only collects entries.
+
+## Optional: AI voice (Claude API)
+
+With `ANTHROPIC_API_KEY` set the bot gets a voice of its own (default model: Claude
+Haiku 5.5, override with `AI_MODEL`). Each use is switched on separately in the panel
+under **KI-Stimme** (default: all off):
+
+- **Reply to @mentions** — short reply in the configured character; nobody gets pinged.
+- **Birthday greetings** — the AI writes a template with `{user}`; **no** names, IDs or
+  ages are sent to the API.
+- **Go-live line** — one sentence from stream title and game (~4 s max, else the fixed text).
+
+Name and personality are set per deployment in the panel (empty name = the Discord bot
+name). A daily cap limits cost, a per-person limit stops spam.
+
+**Prompt-injection protection** (layered, modelled on a battle-tested party chatbot):
+
+- **Before the model:** rate limit, length limit (300 chars), word list (hate → neutral
+  reply + 10 min ignore), prompt-theft/jailbreak patterns → canned reply. Either way the
+  model never sees the message. Display names are checked too.
+- **In the prompt:** the safety rules live in code (`ai-prompt.js`), not in the panel.
+  Persona, message, display name and stream data sit in `<<<…>>>` blocks whose delimiters
+  are stripped from the data first, so nothing can close a block early.
+- **After the model:** word list on the answer, leak detection (6-word overlap with the
+  instructions or telltale terms → discarded), links/@everyone/role pings are stripped.
+- Only a flag is logged (`ok`, `prompt_klau`, `hass`, `leak_gefiltert` …), never the text.
+
+The word list lives in `data/ai-wortliste.txt` (seeded from `ai-wortliste.txt`) and is
+editable in the panel. **Testen** runs any message through the full pipeline without
+posting. No privileged intent is needed: Discord delivers the content of messages that
+mention the bot even without the Message Content Intent.
 
 ## Optional: Twitch go-live notifications
 

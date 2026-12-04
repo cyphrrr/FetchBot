@@ -1,0 +1,49 @@
+# Wortliste für den Hass- und Beleidigungsfilter der KI-Stimme
+#
+# Eine Zeile = ein Begriff oder eine Wortfolge. Groß-/Kleinschreibung egal.
+# Leetspeak wird erkannt (n4z1 = nazi), Leerzeichen dürfen mehrfach sein.
+# Getroffen wird nur das ganze Wort: "kanake" trifft nicht "kanaken".
+# Also Mehrzahl/Varianten als eigene Zeile ergänzen.
+#
+# Trifft eine Nachricht einen Begriff: neutrale Antwort, 10 Minuten Pause für diesen User
+# (nur im Speicher), das Sprachmodell sieht die Nachricht nie.
+# Trifft eine ANTWORT des Modells einen Begriff: Antwort wird verworfen.
+#
+# Die Datei liegt im data/-Ordner und wird im Admin-Panel bearbeitet. Kein Neustart nötig.
+# VORSICHT bei Begriffen, die in Spielen vorkommen: z. B. "nazi" (Nazi Zombies in CoD)
+# würde harmlose Nachrichten blockieren. Lieber eindeutige Wortfolgen.
+#
+# Grundstock – bitte ergänzen:
+
+# NS-Parolen und -Vokabular
+heil hitler
+sieg heil
+juden ins gas
+judensau
+judenschwein
+untermensch
+untermenschen
+rassenschande
+white power
+1488
+
+# Rassistische und abwertende Bezeichnungen
+neger
+nigger
+niggers
+kanake
+kanaken
+kanacke
+kanacken
+zigeuner
+schlitzauge
+schlitzaugen
+
+# Homo- und transfeindliche Beleidigungen
+schwuchtel
+schwuchteln
+transe
+
+# Sexuelle Inhalte, die hier nichts verloren haben
+kinderporno
+kinderpornos
