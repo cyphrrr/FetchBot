@@ -15,9 +15,11 @@ export const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 
 // max_tokens großzügig: adaptives Denken zählt mit hinein. Die Länge der Antwort
 // steuert der Prompt, gekappt wird in sanitizeOutput.
-const CHAT = { maxTokens: 1024, timeout: 20_000, maxRetries: 1 };
-const BIRTHDAY = { maxTokens: 1024, timeout: 30_000, maxRetries: 2 };
-const LIVE = { maxTokens: 512, timeout: 4_000, maxRetries: 0 }; // n8n wartet auf /notify
+// effort: Chat und Geburtstag denken mittel (Persona-Eigenheiten sauber auseinanderhalten,
+// echte Unterhaltung). Live bleibt low: n8n wartet nur 4 s auf /notify.
+const CHAT = { maxTokens: 2048, timeout: 20_000, maxRetries: 1, effort: 'medium' };
+const BIRTHDAY = { maxTokens: 2048, timeout: 30_000, maxRetries: 2, effort: 'medium' };
+const LIVE = { maxTokens: 512, timeout: 4_000, maxRetries: 0, effort: 'low' }; // n8n wartet auf /notify
 
 /** Anführungszeichen, die das Modell manchmal um einen Einzeiler setzt, entfernen. */
 function stripQuotes(s) {
@@ -39,15 +41,14 @@ export function createAi({
   const flag = (kind, f) => log(`[ki] ${kind}: ${f}`);
 
   /** Ein Aufruf ans Modell. Gibt den Text zurück oder { failed: 'refusal'|'abgeschnitten'|'leer'|'fehler' }. */
-  async function ask({ system, user }, { maxTokens, timeout, maxRetries }) {
+  async function ask({ system, user }, { maxTokens, timeout, maxRetries, effort = 'low' }) {
     try {
       const response = await client.messages.create({
         model,
         max_tokens: maxTokens,
         system,
         messages: [{ role: 'user', content: user }],
-        // Kurze Plauderei: wenig Denken, schnell und günstig.
-        output_config: { effort: 'low' },
+        output_config: { effort },
       }, { timeout, maxRetries });
       if (response.stop_reason === 'refusal') return { failed: 'refusal' };
       if (response.stop_reason === 'max_tokens') return { failed: 'abgeschnitten' };

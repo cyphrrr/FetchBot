@@ -48,13 +48,13 @@ function setup(clientOpts, cfg = {}) {
 
 const ask = (ai, text, extra = {}) => ai.reply({ userId: 'u1', authorName: 'Lena', text, ...extra });
 
-test('Normale Antwort: Modell, effort low, kein temperature, nur Text-Blöcke', async () => {
+test('Normale Antwort: Modell, effort medium, kein temperature, nur Text-Blöcke', async () => {
   const { ai, client, logs } = setup();
   const r = await ask(ai, 'Wie geht es dir?');
   assert.deepEqual(r, { text: 'Wuff, mir geht es prima!', flag: 'ok' });
   const { params, options } = client.calls[0];
   assert.equal(params.model, 'claude-haiku-5-5');
-  assert.deepEqual(params.output_config, { effort: 'low' });
+  assert.deepEqual(params.output_config, { effort: 'medium' });
   assert.equal('temperature' in params, false);
   assert.equal(params.messages.length, 1);
   assert.match(params.system, /Du bist "Napoli"/);
@@ -150,6 +150,7 @@ test('Live: ein Satz ohne Anführungszeichen, kurzer Timeout, Fehler -> null', a
   assert.equal(await ai.liveLine({ streamer: 'napoli', title: 'Tetris bis zum Umfallen', game: 'Tetris' }), 'Napoli zockt Tetris, kommt rein!');
   assert.ok(client.calls[0].options.timeout <= 5000);
   assert.equal(client.calls[0].options.maxRetries, 0);
+  assert.deepEqual(client.calls[0].params.output_config, { effort: 'low' }); // 4-s-Timeout: wenig Denken
   const broken = setup({ live: LEAK });
   assert.equal(await broken.ai.liveLine({ streamer: 'napoli', title: 't', game: 'g' }), null);
 });
