@@ -1327,6 +1327,7 @@ async function renderAi(page) {
     ['birthday', 'Schreibt eigene Geburtstagsgrüße (sonst Vorlagen aus „Geburtstage“)'],
     ['live', 'Formuliert den Satz der Live-Ansage (sonst der feste Text)'],
     ['birthdayLookup', 'Darf bei Erwähnungen eingetragene Geburtstage nachschlagen (nur Tag und Monat, nie Jahr oder Alter)'],
+    ['liveLookup', 'Darf bei Erwähnungen nachsehen, ob der Twitch-Kanal gerade live ist (Titel und Spiel; braucht die Twitch-Zugangsdaten)'],
   ]) {
     const box = el('input', { type: 'checkbox', id: 'ai-' + key, checked: settings[key] });
     switches[key] = box;
@@ -1420,7 +1421,7 @@ async function renderAi(page) {
         method: 'PUT',
         body: JSON.stringify({
           mentionReplies: switches.mentionReplies.checked, birthday: switches.birthday.checked, live: switches.live.checked,
-          birthdayLookup: switches.birthdayLookup.checked,
+          birthdayLookup: switches.birthdayLookup.checked, liveLookup: switches.liveLookup.checked,
           channels: channelIdsInp ? channelIdsInp.value.split('\n') : channelBoxes.filter((b) => b.checked).map((b) => b.dataset.channelId),
           name: nameInp.value, persona: personaInp.value,
           perMinute: Number(perMinute.value), cooldownSeconds: Number(cooldown.value), dailyLimit: Number(daily.value),

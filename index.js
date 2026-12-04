@@ -137,6 +137,9 @@ const ai = aiAvailable
     wordList: aiWordList,
     getConfig: () => ({ ...settings.ai, name: aiName() }),
     getBirthdays: aiBirthdayEntries,
+    // Stream-Status nur mit Twitch-Zugangsdaten (twitchClient steht weiter unten; wird erst zur Laufzeit gelesen).
+    getStream: liveEnabled ? () => twitchClient.fetchStream().then((s) => s ?? null) : null,
+    streamer: TWITCH_LOGIN,
   })
   : null;
 
@@ -862,7 +865,7 @@ function getAiState() {
 function setAiSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const next = { ...settings.ai };
-  for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup']) {
+  for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup']) {
     if (d[key] !== undefined) next[key] = d[key] === true;
   }
   if (d.channels !== undefined) {
@@ -1183,7 +1186,7 @@ if (ADMIN_PASSWORD) {
         ...birthdayScheduler.status(),
       },
       ai: ai
-        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live', 'birthdayLookup'].filter((k) => settings.ai[k]), ...ai.status().usage }
+        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]), ...ai.status().usage }
         : { available: false },
     }),
     getCommands: () => textCommands,
@@ -1243,7 +1246,7 @@ client.once('clientReady', async () => {
   if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
   birthdayScheduler.start();
   console.log(ai
-    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live', 'birthdayLookup'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
+    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
     : '[ki] aus — ANTHROPIC_API_KEY fehlt');
 });
 

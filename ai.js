@@ -10,7 +10,7 @@ import {
   sanitizeOutput, createLimiter,
 } from './ai-guard.js';
 import { buildChatPrompt, buildBirthdayPrompt, buildLivePrompt } from './ai-prompt.js';
-import { BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays } from './ai-tools.js';
+import { BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays, STREAM_TOOL, STREAM_TOOL_NAME, streamStatusText } from './ai-tools.js';
 
 export const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 
@@ -33,9 +33,11 @@ function stripQuotes(s) {
  * wordList:   { matches(text) } aus ai-guard.createWordList
  * getBirthdays: async () => [{ name, tag?, date: "MM-DD" }] — ohne Jahr! Nur wenn
  *             gesetzt UND getConfig().birthdayLookup an ist, bekommt das Modell das Werkzeug.
+ * getStream:  async () => Twitch-Stream-Objekt oder null (offline). Nur wenn gesetzt UND
+ *             getConfig().liveLookup an ist. streamer = Anzeigename für "ist nicht live".
  */
 export function createAi({
-  client, model = DEFAULT_AI_MODEL, getConfig, wordList, getBirthdays = null,
+  client, model = DEFAULT_AI_MODEL, getConfig, wordList, getBirthdays = null, getStream = null, streamer = '',
   log = console.log, logError = console.error, now = () => Date.now(), dayKey,
 }) {
   const limiter = createLimiter({ getLimits: () => getConfig(), now, dayKey });
@@ -110,13 +112,25 @@ export function createAi({
 
   /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
   function chatTools(cfg) {
-    if (!cfg.birthdayLookup || !getBirthdays) return {};
+    const tools = [];
+    const runners = {};
+    if (cfg.birthdayLookup && getBirthdays) {
+      tools.push(BIRTHDAY_TOOL);
+      runners[BIRTHDAY_TOOL_NAME] = async (input) => lookupBirthdays(await getBirthdays(), { name: input.name, today: new Date(now()) });
+    }
+    if (cfg.liveLookup && getStream) {
+      tools.push(STREAM_TOOL);
+      runners[STREAM_TOOL_NAME] = async () => streamStatusText(await getStream(), { streamer, now: new Date(now()) });
+    }
+    if (!tools.length) return {};
     return {
-      tools: [BIRTHDAY_TOOL],
+      tools,
+      birthdayTool: Boolean(runners[BIRTHDAY_TOOL_NAME]),
+      streamTool: Boolean(runners[STREAM_TOOL_NAME]),
       runTool: async (name, input) => {
-        if (name !== BIRTHDAY_TOOL_NAME) return null;
-        const result = lookupBirthdays(await getBirthdays(), { name: input.name, today: new Date(now()) });
-        return `<<<DATEN_START>>>\n${result}\n<<<DATEN_ENDE>>>`;
+        const run = runners[name];
+        if (!run) return null;
+        return `<<<DATEN_START>>>\n${await run(input)}\n<<<DATEN_ENDE>>>`;
       },
     };
   }
@@ -163,7 +177,8 @@ export function createAi({
       text: raw.trim() || '(Die Person hat dich nur erwähnt, ohne etwas zu schreiben.)',
       repliedBotText,
       history,
-      birthdayTool: Boolean(tools.tools),
+      birthdayTool: Boolean(tools.birthdayTool),
+      streamTool: Boolean(tools.streamTool),
     });
     const answer = await ask(prompt, CHAT, tools);
     if (answer.failed) {

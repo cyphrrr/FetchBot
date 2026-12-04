@@ -3,7 +3,7 @@
 //
 // Geburtstage: nur Name, Tag und Monat. Das freiwillig angegebene Jahr verlässt
 // den Server nie (es ist nur für den Alters-Zusatz im Glückwunsch gedacht).
-import { sanitizeName, normalize } from './ai-guard.js';
+import { sanitizeName, sanitizeInput, normalize } from './ai-guard.js';
 import { isLeapYear, MONTH_NAMES } from './birthdays.js';
 
 export const BIRTHDAY_TOOL_NAME = 'geburtstage_nachschlagen';
@@ -34,6 +34,34 @@ export const BIRTHDAY_TOOL = {
     additionalProperties: false,
   },
 };
+
+// ---------------------------------------------------------------- Stream-Status
+export const STREAM_TOOL_NAME = 'stream_status';
+
+/** Werkzeug-Definition: keine Eingabe. Nur wenn Twitch konfiguriert und im Panel erlaubt. */
+export const STREAM_TOOL = {
+  name: STREAM_TOOL_NAME,
+  description:
+    'Prüft, ob der Twitch-Kanal dieses Servers gerade live ist, und liefert dann Titel und Spiel des Streams. ' +
+    'Nutze es, wenn jemand fragt, ob gestreamt wird, was gerade läuft oder ob der Streamer online ist.',
+  strict: true,
+  input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+};
+
+/**
+ * Ergebnis des Werkzeugs als Text. stream = Objekt aus der Twitch-API (user_name, title,
+ * game_name, started_at) oder null/undefined = offline. Titel und Spiel sind Fremddaten.
+ */
+export function streamStatusText(stream, { streamer = '', now = new Date() } = {}) {
+  const name = sanitizeName(stream?.user_name || streamer, 60);
+  if (!stream) return `${name} ist gerade nicht live.`;
+  const title = sanitizeInput(String(stream.title ?? '').replace(/[\r\n]/g, ' '), 200) || '(kein Titel)';
+  const game = sanitizeInput(String(stream.game_name ?? '').replace(/[\r\n]/g, ' '), 100) || '(unbekannt)';
+  const started = Date.parse(stream.started_at ?? '');
+  const minutes = Number.isFinite(started) ? Math.max(0, Math.round((now.getTime() - started) / 60_000)) : null;
+  const since = minutes === null ? '' : minutes < 60 ? ` Live seit ${minutes} Minuten.` : ` Live seit ${Math.floor(minutes / 60)} Stunden und ${minutes % 60} Minuten.`;
+  return `${name} ist gerade live.${since}\nTitel: ${title}\nSpiel: ${game}`;
+}
 
 const WEEKDAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 

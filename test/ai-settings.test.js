@@ -11,6 +11,7 @@ test('Frische Installation: KI überall aus, Standard-Persona und -Limits', () =
   assert.equal(a.birthday, false);
   assert.equal(a.live, false);
   assert.equal(a.birthdayLookup, false);
+  assert.equal(a.liveLookup, false);
   assert.deepEqual(a.channels, []);
   assert.equal(a.name, '');
   assert.equal(a.persona, DEFAULT_PERSONA);

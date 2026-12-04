@@ -301,6 +301,8 @@ export function normalizeAiSettings(raw) {
     live: a.live === true,
     // Darf die KI bei Erwähnungen Geburtstage nachschlagen (nur Tag + Monat, nie das Jahr)?
     birthdayLookup: a.birthdayLookup === true,
+    // Darf die KI bei Erwähnungen nachsehen, ob der Twitch-Kanal live ist (Titel, Spiel)?
+    liveLookup: a.liveLookup === true,
     name: str(a.name, AI_LIMITS.name).replace(/[\r\n"]/g, ''),
     persona: typeof a.persona === 'string' ? cleanPersona(a.persona) : DEFAULT_PERSONA,
     perMinute: intIn(a.perMinute, AI_LIMITS.perMinute, AI_DEFAULTS.perMinute),
