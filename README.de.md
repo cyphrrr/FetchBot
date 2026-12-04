@@ -176,8 +176,17 @@ alte Nachricht. Der Knopf funktioniert auch nach Neustarts weiter.
 Gespeichert werden **Tag und Monat**, das Jahr nur, wenn jemand es freiwillig angibt
 (Löschen per „Ändern“ mit leerem Jahresfeld). Die Daten liegen in
 `data/birthdays.json`. Im Panel unter **Geburtstage** wählst du Kanal, optionalen
-Zusatz-Ping (Rolle / `@everyone`), Uhrzeit und Nachricht (`{user}` wird zur Erwähnung);
-dort lassen sich Einträge auch anlegen, ändern und löschen, und eine Testnachricht senden.
+Zusatz-Ping (Rolle / `@everyone`) und Uhrzeit; dort lassen sich Einträge auch anlegen,
+ändern und löschen, und eine Testnachricht senden.
+
+**Grüße und GIFs:** Jede Ansage nimmt zufällig einen Gruß und ein GIF aus zwei Listen im
+Panel (je einer pro Zeile, derselbe kommt nie zweimal hintereinander). Ab Werk sind acht
+Grüße und sieben Party-GIFs von Giphy hinterlegt.
+- Jeder Gruß braucht `{user}` — dort steht die Erwähnung (bei mehreren „@A, @B und @C“).
+- GIFs: Link einer Giphy-Seite (`giphy.com/gifs/…`) oder ein direkter Bild-Link
+  (`https://…`, endet auf `.gif`, z.B. von Tenor per „Bildadresse kopieren“). Das GIF
+  erscheint als Bild unter dem Gruß; das Panel zeigt eine Vorschau. Leere Liste = ohne GIF.
+- Beim Update bleibt die bisherige einzelne Nachricht als erster Gruß, die Start-Grüße kommen dazu.
 
 **Wie der tägliche Gruß gewährleistet wird** — ganz ohne externen Cron:
 

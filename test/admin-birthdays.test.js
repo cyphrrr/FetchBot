@@ -117,6 +117,16 @@ test('Einstellungen: /settings wird nicht als User-ID gelesen', async () => {
   assert.equal(res.status, 400);
 });
 
+test('Einstellungen: Grüße- und GIF-Listen werden durchgereicht', async () => {
+  const cookie = await login();
+  const res = await call(cookie, '/api/birthdays/settings', 'PUT', {
+    messages: ['A {user}', 'B {user}'], gifs: ['https://media.tenor.com/a.gif'],
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(savedSettings.messages, ['A {user}', 'B {user}']);
+  assert.deepEqual(savedSettings.gifs, ['https://media.tenor.com/a.gif']);
+});
+
 test('Eintrage-Nachricht posten: Kanal wird durchgereicht, ohne Kanal 400', async () => {
   const cookie = await login();
   let res = await call(cookie, '/api/birthdays/prompt', 'POST', { channelId: '500000000000000002' });

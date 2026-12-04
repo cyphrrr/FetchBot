@@ -176,8 +176,17 @@ message. The button keeps working across restarts.
 Stored are **day and month**; the year only if a member chooses to give it (clear the
 year field via "Ändern" to remove it). The data lives in
 `data/birthdays.json`. In the panel under **Geburtstage** you pick the channel, an
-optional extra ping (role / `@everyone`), the hour and the message (`{user}` becomes the
-mention(s)); you can also add, change and delete entries there and send a test message.
+optional extra ping (role / `@everyone`) and the hour; you can also add, change and
+delete entries there and send a test message.
+
+**Greetings and GIFs:** every announcement picks a random greeting and a random GIF from
+two lists in the panel (one per line; the same one never comes twice in a row). Out of
+the box there are eight greetings and seven party GIFs from Giphy.
+- Every greeting needs `{user}` — that's where the mention(s) go ("@A, @B und @C").
+- GIFs: a Giphy page link (`giphy.com/gifs/…`) or a direct image link (`https://…`,
+  ending in `.gif`, e.g. from Tenor via "copy image address"). The GIF is shown as an
+  image below the greeting; the panel shows a preview. Empty list = no GIF.
+- When upgrading, the previous single message stays as the first greeting and the default greetings are added.
 
 **How the daily greeting is guaranteed** — there is no external cron involved:
 

@@ -1039,6 +1039,16 @@ const BD_DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 function bdParse(date) { const [m, d] = date.split('-').map(Number); return { month: m, day: d }; }
 function bdFormat(date, year) { const { month, day } = bdParse(date); return `${day}. ${BD_MONTHS[month - 1]}${year ? ' ' + year : ''}`; }
 
+/** GIF-Link -> Bild-URL für die Vorschau (wie normalizeGifUrl im Bot), sonst null. */
+function bdGifUrl(line) {
+  let url;
+  try { url = new URL(line); } catch { return null; }
+  if (url.protocol !== 'https:') return null;
+  const page = /^(?:www\.)?giphy\.com$/.test(url.hostname) && /^\/gifs\/(?:[\w-]*-)?([A-Za-z0-9]+)\/?$/.exec(url.pathname);
+  if (page) return `https://media.giphy.com/media/${page[1]}/giphy.gif`;
+  return /\.(gif|webp|png|jpe?g)$/i.test(url.pathname) ? url.href : null;
+}
+
 /** Alter am nächsten Geburtstag (in `until` Tagen), oder null ohne Jahr. */
 function bdNextAge(year, until) {
   if (!year) return null;
@@ -1088,10 +1098,40 @@ async function renderBirthdays(page) {
   cfg.append(el('label', {}, 'Uhrzeit der Ansage'), hourSel);
   cfg.append(note('Maßgeblich ist die Zeitzone des Servers/Containers (TZ, z.B. Europe/Berlin). War der Bot zur Ansage-Zeit offline, wird beim nächsten Start nachgeholt.'));
 
-  const msgInp = rvInput(settings.message, 'z.B. 🎉 Alles Gute zum Geburtstag, {user}!');
-  msgInp.maxLength = data.messageMax;
-  cfg.append(el('label', {}, 'Nachricht'), msgInp);
-  cfg.append(note(`${data.placeholder} wird durch die Erwähnung(en) ersetzt — bei mehreren: „@A, @B und @C".`));
+  // Grüße: ein Gruß pro Zeile, pro Ansage wird zufällig einer genommen.
+  const msgInp = rvTextarea(settings.messages.join('\n'), 'z.B. 🎉 Alles Gute zum Geburtstag, {user}!');
+  msgInp.rows = Math.min(12, Math.max(4, settings.messages.length + 1));
+  msgInp.style.whiteSpace = 'pre'; msgInp.style.overflowX = 'auto';
+  const msgCount = el('span', { style: 'color:var(--muted); font-weight:400' });
+  const countMsgs = () => {
+    const n = msgInp.value.split('\n').filter((l) => l.trim()).length;
+    msgCount.textContent = ` (${n}/${data.messagesMax})`;
+  };
+  msgInp.oninput = countMsgs; countMsgs();
+  cfg.append(el('label', {}, 'Grüße — einer pro Zeile, zufällig ausgewählt', msgCount), msgInp);
+  cfg.append(note(`Jeder Gruß braucht ${data.placeholder} — dort stehen die Erwähnung(en), bei mehreren „@A, @B und @C“, mit Jahr samt Alter („@A (wird heute 30)“). Gleicher Gruß kommt nie zweimal hintereinander.`));
+
+  // GIFs: ein Link pro Zeile, Vorschau darunter.
+  const gifInp = rvTextarea(settings.gifs.join('\n'), 'https://giphy.com/gifs/… oder https://media.tenor.com/….gif');
+  gifInp.rows = Math.min(10, Math.max(3, settings.gifs.length + 1));
+  gifInp.style.whiteSpace = 'pre'; gifInp.style.overflowX = 'auto';
+  const gifPreview = el('div', { style: 'display:flex; gap:8px; flex-wrap:wrap; margin-top:8px' });
+  const gifCount = el('span', { style: 'color:var(--muted); font-weight:400' });
+  const showGifs = () => {
+    const lines = gifInp.value.split('\n').map((l) => l.trim()).filter(Boolean);
+    gifCount.textContent = ` (${lines.length}/${data.gifsMax})`;
+    gifPreview.replaceChildren(...lines.map((line) => {
+      const url = bdGifUrl(line);
+      return url
+        ? el('img', { src: url, loading: 'lazy', alt: '', title: line, style: 'height:72px; border-radius:6px; background:var(--bg)' })
+        : el('div', { title: line, style: 'height:72px; width:96px; display:flex; align-items:center; justify-content:center; text-align:center; font-size:12px; border:1px dashed var(--danger); border-radius:6px; color:var(--danger)' }, 'kein GIF-Link');
+    }));
+  };
+  let gifTimer;
+  gifInp.oninput = () => { clearTimeout(gifTimer); gifTimer = setTimeout(showGifs, 400); };
+  showGifs();
+  cfg.append(el('label', {}, 'GIFs — ein Link pro Zeile, zufällig ausgewählt', gifCount), gifInp, gifPreview);
+  cfg.append(note('Giphy: Link der GIF-Seite reicht (giphy.com/gifs/…). Tenor & andere: direkten Bild-Link nehmen (Rechtsklick auf das GIF → „Bildadresse kopieren“, endet auf .gif). Liste leer = Glückwunsch ohne GIF.'));
 
   const nextRun = scheduler?.nextRunAt ? new Date(scheduler.nextRunAt).toLocaleString('de-DE') : '—';
   cfg.append(note(`Nächste Prüfung: ${nextRun} · zuletzt erledigt: ${settings.lastRun || '—'}`));
@@ -1104,7 +1144,7 @@ async function renderBirthdays(page) {
     try {
       await api('/api/birthdays/settings', {
         method: 'PUT',
-        body: JSON.stringify({ channelId: chPicker.get(), mention: mentionSel.value, hour: Number(hourSel.value), message: msgInp.value }),
+        body: JSON.stringify({ channelId: chPicker.get(), mention: mentionSel.value, hour: Number(hourSel.value), messages: msgInp.value.split('\n'), gifs: gifInp.value.split('\n') }),
       });
       toast('Geburtstags-Einstellungen gespeichert');
       await route();

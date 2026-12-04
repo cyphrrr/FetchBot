@@ -179,7 +179,8 @@ ${ok ? `<script>setTimeout(function(){location.href=${JSON.stringify(target)}},1
  *                     Einstellung, Scheduler-Status) (async)
  *     set(userId, {month, day, year?}) — anlegen/ändern (year leer = kein Jahr); wirft 400 (async)
  *     remove(userId) — löschen; wirft 404 (async)
- *     setSettings({channelId, mention, hour, message}) — speichern; wirft 400
+ *     setSettings({channelId, mention, hour, messages, gifs}) — speichern; wirft 400
+ *                     (messages/gifs: Arrays; altes Einzelfeld message geht weiter)
  *     testPost()    — Probe-Nachricht in den Kanal; wirft 400/503 (async)
  *     postPrompt(channelId) — Eintrage-Nachricht mit Knopf posten (ersetzt die
  *                     alte); gibt {channel, messageId}; wirft 400/503 (async)
@@ -484,6 +485,8 @@ export function createAdminServer(ctx) {
         ...(body.mention !== undefined && { mention: body.mention }),
         ...(body.hour !== undefined && { hour: body.hour }),
         ...(body.message !== undefined && { message: String(body.message ?? '') }),
+        ...(body.messages !== undefined && { messages: Array.isArray(body.messages) ? body.messages.map(String) : String(body.messages ?? '') }),
+        ...(body.gifs !== undefined && { gifs: Array.isArray(body.gifs) ? body.gifs.map(String) : String(body.gifs ?? '') }),
       });
       res.json({ ok: true, settings });
     } catch (err) {
