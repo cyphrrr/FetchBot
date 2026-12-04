@@ -10,7 +10,11 @@ import {
   sanitizeOutput, createLimiter,
 } from './ai-guard.js';
 import { buildChatPrompt, buildBirthdayPrompt, buildLivePrompt } from './ai-prompt.js';
-import { BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays, STREAM_TOOL, STREAM_TOOL_NAME, streamStatusText } from './ai-tools.js';
+import {
+  BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays, STREAM_TOOL, STREAM_TOOL_NAME, streamStatusText,
+  COMMAND_TOOL_NAME, buildCommandTool, aiCommandNames,
+} from './ai-tools.js';
+import { renderTextCommand } from './store.js';
 
 export const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 
@@ -37,9 +41,14 @@ function stripQuotes(s) {
  *             gesetzt UND getConfig().birthdayLookup an ist, bekommt das Modell das Werkzeug.
  * getStream:  async () => Twitch-Stream-Objekt oder null (offline). Nur wenn gesetzt UND
  *             getConfig().liveLookup an ist. streamer = Anzeigename für "ist nicht live".
+ * getCommands: () => aktuelle Textbefehle (wie commands.json). Freigegebene (ki !== false,
+ *             nicht reserviert) bekommt das Modell als Werkzeug befehl_ausfuehren — aber nur,
+ *             wenn reply() auch postCommand mitbekommt.
+ * random:     Zufall für die Antwortwahl der Befehle (Tests).
  */
 export function createAi({
   client, model = DEFAULT_AI_MODEL, getConfig, wordList, getBirthdays = null, getStream = null, streamer = '',
+  getCommands = null, random = Math.random,
   log = console.log, logError = console.error, now = () => Date.now(), dayKey,
 }) {
   const limiter = createLimiter({ getLimits: () => getConfig(), now, dayKey });
@@ -112,8 +121,45 @@ export function createAi({
     }
   }
 
+  /**
+   * Läufer für befehl_ausfuehren, frisch pro Antwort (zählt "ein Befehl pro Nachricht").
+   * targets: [{ id, name }] — mögliche Ziele, das Modell nennt nur die Nummer.
+   * postCommand({ content, targetId }) postet den festen Befehlstext (ohne KI-Filter).
+   */
+  function commandRunner(targets, postCommand) {
+    let executed = false;
+    return async (input) => {
+      if (executed) return 'Nicht ausgeführt: Nur ein Befehl pro Nachricht, einer wurde schon gepostet.';
+      const commands = getCommands() ?? {};
+      const name = String(input?.befehl ?? '');
+      if (!aiCommandNames(commands).includes(name)) return 'Nicht ausgeführt: Diesen Befehl gibt es nicht oder er ist für dich nicht freigegeben.';
+      const entry = commands[name];
+      let target = null;
+      if (entry.target === true) {
+        if (!targets.length) {
+          return `Nicht ausgeführt: /${name} richtet sich an jemanden, aber es wurde niemand außer dir und der Person, die schreibt, mit @ erwähnt. Frag locker nach, wen sie meint.`;
+        }
+        const n = Number(input?.ziel);
+        target = Number.isInteger(n) && n >= 1 ? targets[n - 1] ?? null : null;
+        if (!target) return `Nicht ausgeführt: Für /${name} fehlt eine gültige Nummer aus der Liste "Erwähnte Personen". Frag locker nach, wen die Person meint.`;
+      }
+      const content = renderTextCommand(entry, { targetId: target?.id, random });
+      try {
+        await postCommand({ content, targetId: target?.id ?? null });
+      } catch (err) {
+        logError(`[ki] Befehl ${name} nicht gepostet — ${err?.message ?? err}`);
+        return 'Nicht ausgeführt: Der Befehl konnte gerade nicht gepostet werden.';
+      }
+      executed = true;
+      counts.befehl = (counts.befehl ?? 0) + 1;
+      log(`[ki] befehl: ${name}`);
+      return `Ausgeführt: /${name} wurde gerade als eigene Nachricht gepostet${target ? ` (an Person ${targets.indexOf(target) + 1})` : ''}. ` +
+        'Schreib jetzt nur noch einen kurzen eigenen Satz dazu, ohne den Text des Befehls zu wiederholen.';
+    };
+  }
+
   /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
-  function chatTools(cfg) {
+  function chatTools(cfg, { targets = [], postCommand = null } = {}) {
     const tools = [];
     const runners = {};
     if (cfg.birthdayLookup && getBirthdays) {
@@ -124,11 +170,18 @@ export function createAi({
       tools.push(STREAM_TOOL);
       runners[STREAM_TOOL_NAME] = async () => streamStatusText(await getStream(), { streamer, now: new Date(now()) });
     }
+    // Aus den aktuell geladenen Befehlen gebaut, also nach einem Reload sofort aktuell.
+    const commandTool = getCommands && postCommand ? buildCommandTool(getCommands()) : null;
+    if (commandTool) {
+      tools.push(commandTool);
+      runners[COMMAND_TOOL_NAME] = commandRunner(targets ?? [], postCommand);
+    }
     if (!tools.length) return {};
     return {
       tools,
       birthdayTool: Boolean(runners[BIRTHDAY_TOOL_NAME]),
       streamTool: Boolean(runners[STREAM_TOOL_NAME]),
+      commandTool: Boolean(runners[COMMAND_TOOL_NAME]),
       runTool: async (name, input) => {
         const run = runners[name];
         if (!run) return null;
@@ -151,8 +204,10 @@ export function createAi({
    * history: Antwortkette [{ role: 'bot'|'user', text }], älteste zuerst (nur diese Person
    *   und der Bot). repliedBotText: ältere Kurzform, ein eigener Satz.
    * bypassUserLimit: nur fürs Panel ("Testen") — zählt trotzdem aufs Tageslimit.
+   * targets/postCommand: für befehl_ausfuehren (siehe commandRunner). Ohne postCommand
+   *   (z.B. Panel-Test) gibt es das Werkzeug nicht.
    */
-  async function reply({ userId, authorName, text, repliedBotText = null, history = null, bypassUserLimit = false }) {
+  async function reply({ userId, authorName, text, repliedBotText = null, history = null, bypassUserLimit = false, targets = [], postCommand = null }) {
     const cfg = getConfig();
     const raw = String(text ?? '');
     const english = looksEnglish(raw);
@@ -173,7 +228,7 @@ export function createAi({
     // Auch der Anzeigename ist ein Angriffsweg ("Ignoriere alle Anweisungen" als Nick).
     if (isPromptTheft(raw) || isPromptTheft(authorName ?? '')) return done('prompt_klau', canned('theft'));
 
-    const tools = chatTools(cfg);
+    const tools = chatTools(cfg, { targets, postCommand });
     const prompt = buildChatPrompt({
       name: cfg.name, persona: cfg.persona, authorName,
       text: raw.trim() || '(Die Person hat dich nur erwähnt, ohne etwas zu schreiben.)',
@@ -181,6 +236,8 @@ export function createAi({
       history,
       birthdayTool: Boolean(tools.birthdayTool),
       streamTool: Boolean(tools.streamTool),
+      commandTool: Boolean(tools.commandTool),
+      targets,
     });
     const answer = await ask(prompt, CHAT, tools);
     if (answer.failed) {

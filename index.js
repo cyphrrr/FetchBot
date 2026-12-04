@@ -7,16 +7,17 @@ import Anthropic from '@anthropic-ai/sdk';
 import { existsSync, mkdirSync, copyFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { loadCommands, saveCommands, safeEqual, TARGET_TOKEN, TARGET_OPTION } from './store.js';
+import { loadCommands, saveCommands, safeEqual, TARGET_OPTION, RESERVED_NAMES, renderTextCommand } from './store.js';
 import {
   loadSettings, saveSettings, normalizeMention, normalizeDistributor, normalizeChatBridge,
   BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX, BIRTHDAY_MESSAGES_MAX, BIRTHDAY_GIFS_MAX,
   parseBirthdayMessages, parseBirthdayGifs, pickRandom, normalizeAiSettings, AI_LIMITS,
 } from './settings.js';
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
+import { commandAllowedMentions } from './ai-tools.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
 import { cleanPersona, HISTORY_MAX } from './ai-prompt.js';
-import { botMentionKind, mentionText, channelAllowed } from './ai-mention.js';
+import { botMentionKind, mentionText, channelAllowed, mentionTargets } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
@@ -148,6 +149,10 @@ const ai = aiAvailable
     // test/startup.test.js ("Start mit allem") fängt eine falsche Reihenfolge ab.
     getStream: liveEnabled ? () => twitchClient.fetchStream().then((s) => s ?? null) : null,
     streamer: TWITCH_LOGIN,
+    // Textbefehle fürs Werkzeug befehl_ausfuehren. textCommands steht weiter unten; das
+    // ist in Ordnung, weil es nur im Pfeil steckt und bei jeder Antwort frisch gelesen
+    // wird (damit auch nach reloadTextCommands aktuell).
+    getCommands: () => textCommands,
   })
   : null;
 
@@ -513,6 +518,15 @@ async function handleAiMention(message) {
       authorName: message.member?.displayName ?? message.author.username,
       text,
       history: await replyChain(message, botRoleId),
+      // Mögliche Ziele für Befehle: per @ erwähnte Dritte (nie Autor, nie der Bot).
+      // Die KI sieht davon nur Nummer + Anzeigename, die ID setzt der Code ein.
+      targets: mentionTargets(message, client.user.id),
+      // Befehlstext ist fester Text aus commands.json: eigene Nachricht VOR der
+      // KI-Antwort, ohne KI-Filter. Pingen darf er nur den Ziel-User.
+      postCommand: ({ content, targetId }) => message.channel.send({
+        content,
+        allowedMentions: commandAllowedMentions(targetId),
+      }),
     });
     if (!result.text) {
       // Limit erreicht: kurze Reaktion statt Schweigen (bei Sperre nach Hass: gar nichts).
@@ -931,9 +945,8 @@ const CODE_COMMANDS = [
   ...(liveEnabled ? [{ name: 'live', description: 'Läuft gerade ein Stream?' }] : []),
   BIRTHDAY_COMMAND,
 ];
-// Auch reserviert, wenn der Code-Befehl gerade deaktiviert ist — sonst legt man
-// heute einen Textbefehl "live" an und wundert sich nach dem Twitch-Setup.
-const RESERVED_NAMES = ['live', 'geburtstag'];
+// RESERVED_NAMES (store.js): auch reserviert, wenn der Code-Befehl gerade deaktiviert
+// ist — sonst legt man heute einen Textbefehl "live" an und wundert sich nach dem Twitch-Setup.
 
 let textCommands = {};
 
@@ -1007,11 +1020,6 @@ async function registerCommands() {
   return lastRegistration;
 }
 
-function randomReply(command) {
-  const list = textCommands[command].replies;
-  return list[Math.floor(Math.random() * list.length)];
-}
-
 client.on('interactionCreate', async (interaction) => {
   // Geburtstag zuerst: hängt auch an Formularen und Knöpfen, nicht nur am Befehl.
   if (await handleBirthdayInteraction(interaction)) return;
@@ -1020,16 +1028,14 @@ client.on('interactionCreate', async (interaction) => {
   const textCommand = textCommands[interaction.commandName];
   if (textCommand) {
     try {
-      let reply = randomReply(interaction.commandName);
-      if (textCommand.target === true) {
-        // Kann null sein, wenn die bei Discord registrierte Definition (noch)
-        // keine User-Option hat — z.B. direkt nach dem Umstellen auf target,
-        // solange die Registrierung noch nicht durch ist.
-        const target = interaction.options.getUser(TARGET_OPTION);
-        if (!target) {
-          return interaction.reply({ content: 'Bitte gib jemanden an. (Befehl wird gerade aktualisiert — gleich nochmal versuchen.)', ephemeral: true });
-        }
-        reply = reply.replaceAll(TARGET_TOKEN, `<@${target.id}>`);
+      // Kann null sein, wenn die bei Discord registrierte Definition (noch)
+      // keine User-Option hat — z.B. direkt nach dem Umstellen auf target,
+      // solange die Registrierung noch nicht durch ist.
+      const target = textCommand.target === true ? interaction.options.getUser(TARGET_OPTION) : null;
+      // Gemeinsame Funktion mit dem KI-Werkzeug (store.js), damit beide gleich bleiben.
+      const reply = renderTextCommand(textCommand, { targetId: target?.id });
+      if (!reply) {
+        return interaction.reply({ content: 'Bitte gib jemanden an. (Befehl wird gerade aktualisiert — gleich nochmal versuchen.)', ephemeral: true });
       }
       // Die Erwähnung soll pingen (darum kein allowedMentions-Filter),
       // aber @everyone/@here nie — auch nicht, wenn es in commands.json steht.
