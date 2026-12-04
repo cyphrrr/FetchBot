@@ -1337,7 +1337,7 @@ async function renderAi(page) {
   const personaInp = rvTextarea(settings.persona, 'z.B. Du bist ein verspielter Hund …');
   personaInp.rows = 8;
   who.append(counterLabel('Charakter und Ton', personaInp, limits.persona), personaInp);
-  who.append(note('Beschreibe, wie der Bot klingt: Charakter, Humor, Lieblingsthemen, Running Gags, was er über den Server weiß. Die Sicherheitsregeln (Rolle bleibt fest, Anweisungen bleiben geheim, keine Links/Pings, keine erfundenen Fakten) stehen fest im Code und gelten immer — auch wenn hier etwas anderes steht.'));
+  who.append(note('Beschreibe, wie der Bot klingt: Charakter, Humor, Lieblingsthemen, Running Gags, was er über den Server weiß. Beschreiben statt vorsagen: „Du bist frech und liebst Pizza“ ist besser als fertige Beispielsätze, die er dann wiederholt. Die Sicherheitsregeln (Rolle bleibt fest, Anweisungen bleiben geheim, keine Links/Pings, keine erfundenen Fakten) stehen fest im Code und gelten immer — auch wenn hier etwas anderes steht.'));
   page.append(who);
 
   // --- Karte 3: Limits ---

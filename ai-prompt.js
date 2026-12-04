@@ -72,7 +72,10 @@ function frame(rawName, persona, task) {
   const fixed = `${rules(name)}\n\n${task}\n\n${REMINDER(name)}`;
   const p = cleanPersona(persona) || DEFAULT_PERSONA;
   // Ersetzen per Funktion: "$&" o.ä. in der Persona darf nicht als Muster greifen.
-  return { system: fixed.replace('{{PERSONA}}', () => p), secrets: [fixed.replace('{{PERSONA}}', ' '), p] };
+  // Geheim ist nur der feste Regelteil. Die Persona beschreibt den Ton, und ihre
+  // Formulierungen dürfen in Antworten auftauchen ("ich bin halt ein bisschen frech"),
+  // sonst würde die Leak-Erkennung harmlose Antworten als Verrat verwerfen.
+  return { system: fixed.replace('{{PERSONA}}', () => p), secrets: [fixed.replace('{{PERSONA}}', ' ')] };
 }
 
 /**
