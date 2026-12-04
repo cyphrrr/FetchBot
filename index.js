@@ -521,13 +521,15 @@ async function handleAiMention(message) {
       // Mögliche Ziele für Befehle: per @ erwähnte Dritte (nie Autor, nie der Bot).
       // Die KI sieht davon nur Nummer + Anzeigename, die ID setzt der Code ein.
       targets: mentionTargets(message, client.user.id),
-      // Befehlstext ist fester Text aus commands.json: eigene Nachricht VOR der
-      // KI-Antwort, ohne KI-Filter. Pingen darf er nur den Ziel-User.
-      postCommand: ({ content, targetId }) => message.channel.send({
+      // Befehlstext ist fester Text aus commands.json, ohne KI-Filter. Er IST die
+      // Antwort (die KI schreibt danach nichts mehr) und kommt deshalb als Antwort auf
+      // die Nachricht. Pingen darf er nur den Ziel-User, nicht die fragende Person.
+      postCommand: ({ content, targetId }) => message.reply({
         content,
-        allowedMentions: commandAllowedMentions(targetId),
+        allowedMentions: { ...commandAllowedMentions(targetId), repliedUser: false },
       }),
     });
+    if (result.flag === 'befehl') return;
     if (!result.text) {
       // Limit erreicht: kurze Reaktion statt Schweigen (bei Sperre nach Hass: gar nichts).
       if (result.flag !== 'sperre') await message.react('⏳').catch(() => {});

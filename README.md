@@ -226,7 +226,8 @@ under **KI-Stimme** (default: all off):
   title, game and uptime. No personal data involved.
 - **Commands via mention** (only with mention replies) — "@Bot buy a round!" runs a text
   command such as `/eierlikoer` exactly like the slash command (same random reply), posted
-  as its own message before the bot's short comment. Details below.
+  as a reply to the message. That post *is* the answer; the AI adds no text of its own.
+  Details below.
 
 **Commands via mention.** Each text command has two extra fields in the panel editor:
 
@@ -242,7 +243,8 @@ message — never the author, never the bot. The AI only sees a numbered list of
 names and picks a number; the bot inserts the Discord ID. No third person mentioned (or an
 invalid number) → nothing is posted and the AI asks who is meant. **At most one command per
 message.** The command text is fixed text from `commands.json` and only pings the target
-user (never @everyone/@here); the AI's own sentence still runs through all filters. Rate
+user (never @everyone/@here). Only when a command is *not* run does the AI answer itself
+(e.g. asking who is meant), and that text runs through all filters as usual. Rate
 limits, cooldown, daily cap and channel allow-list apply unchanged. Log line:
 `[ki] befehl: eierlikoer` (no message content).
 

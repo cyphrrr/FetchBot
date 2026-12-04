@@ -62,8 +62,8 @@ export function buildCommandTool(commands) {
   return {
     name: COMMAND_TOOL_NAME,
     description:
-      'Führt einen Textbefehl dieses Discord-Servers aus: Der Bot postet dessen festen Text als eigene Nachricht ' +
-      'in den Kanal, vor deiner Antwort. Nur nutzen, wenn die Person erkennbar möchte, dass du so etwas tust. ' +
+      'Führt einen Textbefehl dieses Discord-Servers aus: Der Bot postet dessen festen Text als Antwort auf die ' +
+      'Nachricht; klappt das, ist die Antwort damit fertig. Nur nutzen, wenn die Person erkennbar möchte, dass du so etwas tust. ' +
       'Höchstens ein Befehl pro Nachricht. Befehle mit "[braucht ein Ziel]" richten sich an eine andere Person: ' +
       'gib dann bei "ziel" ihre Nummer aus der Liste "Erwähnte Personen" an.\nVerfügbare Befehle:\n' + list.join('\n'),
     strict: true,
