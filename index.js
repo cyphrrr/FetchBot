@@ -641,6 +641,9 @@ const BD_ID = {
   input: 'datum',
   edit: 'geburtstag:edit',
   remove: 'geburtstag:remove',
+  // Knopf der öffentlichen Eintrage-Nachricht. Läuft über die customId, nicht über
+  // die Nachricht — funktioniert also auch nach Neustarts ohne Nachladen.
+  open: 'geburtstag:open',
 };
 
 const BIRTHDAY_COMMAND = {
@@ -719,7 +722,7 @@ async function handleBirthdayInteraction(interaction) {
   if (!isCommand && !Object.values(BD_ID).includes(id)) return false;
 
   try {
-    if (isCommand || id === BD_ID.edit) await interaction.showModal(buildBirthdayModal(interaction.user.id));
+    if (isCommand || id === BD_ID.edit || id === BD_ID.open) await interaction.showModal(buildBirthdayModal(interaction.user.id));
     else if (id === BD_ID.modal) await handleBirthdayModal(interaction);
     else if (id === BD_ID.remove) await handleBirthdayRemove(interaction);
   } catch (err) {
@@ -729,6 +732,50 @@ async function handleBirthdayInteraction(interaction) {
     }
   }
   return true;
+}
+
+/**
+ * Postet die Eintrage-Nachricht (Embed + Knopf "Geburtstag eintragen") in einen
+ * Kanal — für alle, die mit Slash-Befehlen nicht klarkommen. Eine früher gepostete
+ * wird gelöscht, damit es nur eine gibt. Ohne channelId: Geburtstags-Kanal.
+ */
+async function postBirthdayPrompt(channelId) {
+  if (!client.isReady()) throw httpError(503, 'Bot ist noch nicht mit Discord verbunden');
+  const targetId = String(channelId ?? '').trim() || birthdayChannelId();
+  if (!targetId) throw httpError(400, 'Erst einen Kanal wählen');
+  if (!/^\d{5,25}$/.test(targetId)) throw httpError(400, 'Ungültige Kanal-ID');
+  const channel = await client.channels.fetch(targetId).catch(() => null);
+  if (!channel?.isTextBased()) throw httpError(400, `Kanal ${targetId} ist kein Textkanal (oder Bot hat keinen Zugriff)`);
+
+  const embed = new EmbedBuilder()
+    .setColor(ACCENT_COLOR)
+    .setTitle('🎂 Geburtstagskalender')
+    .setDescription(
+      'Trag deinen Geburtstag ein, dann gratuliere ich dir an deinem Tag! 🎉\n\n' +
+      'Klick unten auf den Knopf — es öffnet sich ein kleines Formular. Gespeichert werden nur ' +
+      '**Tag und Monat**, kein Jahr. Ändern oder löschen geht über denselben Knopf.',
+    )
+    .setFooter({ text: 'Alternativ: /geburtstag' });
+  const button = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(BD_ID.open).setLabel('Geburtstag eintragen').setEmoji('🎂').setStyle(ButtonStyle.Primary),
+  );
+  const msg = await channel.send({ embeds: [embed], components: [button], allowedMentions: { parse: [] } });
+
+  // Alte Nachricht wegräumen (kann schon gelöscht sein — dann egal).
+  const { promptChannelId: oldCh, promptMessageId: oldMsg } = settings.birthday;
+  if (oldCh && oldMsg && oldMsg !== msg.id) {
+    try {
+      const oldChannel = await client.channels.fetch(oldCh);
+      await oldChannel?.messages?.delete(oldMsg);
+    } catch { /* schon weg oder kein Zugriff */ }
+  }
+
+  settings = saveSettings(SETTINGS_FILE, {
+    ...settings,
+    birthday: { ...settings.birthday, promptChannelId: channel.id, promptMessageId: msg.id },
+  });
+  console.log(`[geburtstag] Eintrage-Nachricht ${msg.id} in #${channel.name ?? channel.id} gepostet`);
+  return { channel: channel.name ?? channel.id, messageId: msg.id };
 }
 
 // --- Slash-Befehle ---
@@ -1024,6 +1071,7 @@ if (ADMIN_PASSWORD) {
       remove: deleteBirthday,
       setSettings: setBirthdaySettings,
       testPost: testBirthdayPost,
+      postPrompt: postBirthdayPrompt,
     },
   });
   adminApp.listen(Number(ADMIN_PORT), () => {

@@ -1115,6 +1115,30 @@ async function renderBirthdays(page) {
   cfg.append(cfgActions);
   page.append(cfg);
 
+  // --- Karte: Eintrage-Nachricht (öffentlicher Knopf im Kanal) ---
+  const prompt = blockCard(cardTitle('Eintrage-Nachricht mit Knopf'));
+  prompt.append(el('div', { className: 'desc', style: 'white-space:normal' },
+    'Der Bot postet eine Nachricht mit dem Knopf „🎂 Geburtstag eintragen“. Ein Klick öffnet dasselbe Formular wie /geburtstag — ideal für alle, die mit Slash-Befehlen nicht klarkommen.'));
+  const promptPicker = rvChannelPicker(channels, settings.promptChannelId || settings.channelId);
+  prompt.append(el('label', {}, 'Kanal'), promptPicker.el);
+  const promptCh = channels.find((c) => c.id === settings.promptChannelId);
+  prompt.append(settings.promptMessageId
+    ? note(`Aktuell gepostet in ${promptCh ? '#' + promptCh.name : settings.promptChannelId}. Erneutes Posten ersetzt die alte Nachricht.`)
+    : note('Noch nicht gepostet.'));
+  const postBtn = el('button', { className: 'btn primary', style: 'margin-top:14px', textContent: settings.promptMessageId ? 'Neu posten' : 'Posten' });
+  postBtn.onclick = async () => {
+    const channelId = promptPicker.get();
+    if (!channelId) { toast('Erst einen Kanal wählen', 'err'); return; }
+    postBtn.disabled = true;
+    try {
+      const r = await api('/api/birthdays/prompt', { method: 'POST', body: JSON.stringify({ channelId }) });
+      toast('Eintrage-Nachricht in #' + r.channel + ' gepostet');
+      await route();
+    } catch (err) { toast(err.message, 'err'); postBtn.disabled = false; }
+  };
+  prompt.append(postBtn);
+  page.append(prompt);
+
   // --- Karte 2: Eintragen / Ändern ---
   const add = blockCard(cardTitle('Geburtstag eintragen oder ändern'));
   let memberField;

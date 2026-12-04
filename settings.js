@@ -120,7 +120,8 @@ export function normalizeChatBridge(raw) {
 }
 
 // --- Geburtstagskalender ---
-// { channelId, mention, hour, message, lastRun } — wohin und wann gratuliert wird.
+// { channelId, mention, hour, message, lastRun, promptChannelId, promptMessageId }
+// — wohin und wann gratuliert wird, plus wo die Eintrage-Nachricht steht.
 // Die Geburtstage selbst liegen in birthdays.json, hier nur Einstellung + Zustand.
 // lastRun ("YYYY-MM-DD") ist der zuletzt erledigte Tag: Grundlage dafür, dass
 // nichts doppelt und nichts verpasst wird (siehe birthday-schedule.js).
@@ -142,8 +143,13 @@ export function normalizeBirthdaySettings(raw) {
   const hour = Number(b.hour);
   const message = str(b.message, BIRTHDAY_MESSAGE_MAX);
   const lastRun = str(b.lastRun, 10);
+  const snowflake = (v) => { const s = str(v, 30); return /^\d{5,25}$/.test(s) ? s : ''; };
   return {
     channelId: /^\d{5,25}$/.test(channelId) ? channelId : '',
+    // Wo die Eintrage-Nachricht (Knopf "Geburtstag eintragen") steht — damit ein
+    // erneutes Posten die alte ersetzt statt eine zweite daneben zu stellen.
+    promptChannelId: snowflake(b.promptChannelId),
+    promptMessageId: snowflake(b.promptMessageId),
     mention,
     hour: Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : BIRTHDAY_DEFAULT_HOUR,
     message: message || BIRTHDAY_DEFAULT_MESSAGE,

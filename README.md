@@ -161,6 +161,11 @@ field accepts almost any way of writing day + month, always day first: `24.12.`,
 dropped. The reply (only visible to the member) spells the date out ("2. August") so
 typos are obvious, and has **Ändern** / **Entfernen** buttons.
 
+For members who don't get along with slash commands, the panel can post a **sign-up
+message** (card "Eintrage-Nachricht mit Knopf"): an embed with a **🎂 Geburtstag
+eintragen** button that opens the same form. Posting again replaces the previous
+message. The button keeps working across restarts.
+
 Only **day and month** are stored — no year, no age. The data lives in
 `data/birthdays.json`. In the panel under **Geburtstage** you pick the channel, an
 optional extra ping (role / `@everyone`), the hour and the message (`{user}` becomes the

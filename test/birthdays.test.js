@@ -8,6 +8,7 @@ import {
   validateBirthday, loadBirthdays, saveBirthdays, birthdaysOn, pendingDays, nextRunAt,
   formatDate, dayKey, MAX_BACKFILL_DAYS, parseBirthdayInput, toInputString,
 } from '../birthdays.js';
+import { normalizeBirthdaySettings } from '../settings.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'fetchbot-bd-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -163,6 +164,17 @@ test('Vorausfüllen des Formulars', () => {
   assert.equal(toInputString('08-02'), '02.08.');
   assert.equal(toInputString('12-24'), '24.12.');
   assert.deepEqual(parseBirthdayInput(toInputString('02-29')), { month: 2, day: 29, hadYear: false });
+});
+
+test('Einstellungen: Position der Eintrage-Nachricht bleibt erhalten, Unsinn fliegt raus', () => {
+  const ok = normalizeBirthdaySettings({ promptChannelId: '500000000000000002', promptMessageId: '777777777777777777' });
+  assert.equal(ok.promptChannelId, '500000000000000002');
+  assert.equal(ok.promptMessageId, '777777777777777777');
+  const bad = normalizeBirthdaySettings({ promptChannelId: 'abc', promptMessageId: 42 });
+  assert.equal(bad.promptChannelId, '');
+  assert.equal(bad.promptMessageId, '');
+  // Alte settings.json ohne die Felder: leer statt undefined.
+  assert.equal(normalizeBirthdaySettings(undefined).promptMessageId, '');
 });
 
 test('Anzeige-Helfer', () => {

@@ -181,6 +181,8 @@ ${ok ? `<script>setTimeout(function(){location.href=${JSON.stringify(target)}},1
  *     remove(userId) — löschen; wirft 404 (async)
  *     setSettings({channelId, mention, hour, message}) — speichern; wirft 400
  *     testPost()    — Probe-Nachricht in den Kanal; wirft 400/503 (async)
+ *     postPrompt(channelId) — Eintrage-Nachricht mit Knopf posten (ersetzt die
+ *                     alte); gibt {channel, messageId}; wirft 400/503 (async)
  */
 export function createAdminServer(ctx) {
   const app = express();
@@ -493,6 +495,15 @@ export function createAdminServer(ctx) {
     if (!ctx.birthdays) return noBirthdays(res);
     try {
       res.json({ ok: true, ...(await ctx.birthdays.testPost()) });
+    } catch (err) {
+      res.status(err.httpStatus || 500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/birthdays/prompt', async (req, res) => {
+    if (!ctx.birthdays) return noBirthdays(res);
+    try {
+      res.json({ ok: true, ...(await ctx.birthdays.postPrompt(String(req.body?.channelId ?? ''))) });
     } catch (err) {
       res.status(err.httpStatus || 500).json({ error: err.message });
     }

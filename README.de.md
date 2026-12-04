@@ -162,6 +162,11 @@ Monat: `24.12.`, `2.8`, `02 08`, `2/8`, `0208`, `2. August`, `2 aug`; ein Jahr
 schreibt das Datum aus („2. August“), damit Vertipper auffallen, und hat die Knöpfe
 **Ändern** / **Entfernen**.
 
+Für alle, die mit Slash-Befehlen nicht klarkommen, postet das Panel eine
+**Eintrage-Nachricht** (Karte „Eintrage-Nachricht mit Knopf“): ein Embed mit dem Knopf
+**🎂 Geburtstag eintragen**, der dasselbe Formular öffnet. Erneutes Posten ersetzt die
+alte Nachricht. Der Knopf funktioniert auch nach Neustarts weiter.
+
 Gespeichert werden nur **Tag und Monat** — kein Jahr, kein Alter. Die Daten liegen in
 `data/birthdays.json`. Im Panel unter **Geburtstage** wählst du Kanal, optionalen
 Zusatz-Ping (Rolle / `@everyone`), Uhrzeit und Nachricht (`{user}` wird zur Erwähnung);
