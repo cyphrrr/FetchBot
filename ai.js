@@ -16,9 +16,11 @@ export const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 
 // max_tokens großzügig: adaptives Denken zählt mit hinein. Die Länge der Antwort
 // steuert der Prompt, gekappt wird in sanitizeOutput.
-const CHAT = { maxTokens: 1024, timeout: 20_000, maxRetries: 1 };
-const BIRTHDAY = { maxTokens: 1024, timeout: 30_000, maxRetries: 2 };
-const LIVE = { maxTokens: 512, timeout: 4_000, maxRetries: 0 }; // n8n wartet auf /notify
+// effort: Chat und Geburtstag denken mittel (Persona-Eigenheiten sauber auseinanderhalten,
+// echte Unterhaltung). Live bleibt low: n8n wartet nur 4 s auf /notify.
+const CHAT = { maxTokens: 2048, timeout: 20_000, maxRetries: 1, effort: 'medium' };
+const BIRTHDAY = { maxTokens: 2048, timeout: 30_000, maxRetries: 2, effort: 'medium' };
+const LIVE = { maxTokens: 512, timeout: 4_000, maxRetries: 0, effort: 'low' }; // n8n wartet auf /notify
 // Höchstens so viele Werkzeug-Runden pro Antwort; danach gilt die Antwort als gescheitert.
 const MAX_TOOL_ROUNDS = 3;
 
@@ -56,7 +58,7 @@ export function createAi({
    * oder { failed: 'refusal'|'abgeschnitten'|'leer'|'fehler'|'werkzeug_schleife' }.
    * runTool(name, input) -> Text fürs Modell, null = unbekanntes Werkzeug; wirft = Fehler.
    */
-  async function ask({ system, user }, { maxTokens, timeout, maxRetries }, { tools = null, runTool = null } = {}) {
+  async function ask({ system, user }, { maxTokens, timeout, maxRetries, effort = 'low' }, { tools = null, runTool = null } = {}) {
     const messages = [{ role: 'user', content: user }];
     try {
       for (let round = 0; ; round++) {
@@ -67,8 +69,8 @@ export function createAi({
           messages,
           // tool_choice bleibt "auto": erzwungene Werkzeuge gibt es bei Haiku 5.5 nicht.
           ...(tools?.length && { tools }),
-          // Kurze Plauderei: wenig Denken, schnell und günstig.
-          output_config: { effort: 'low' },
+          // Denkaufwand pro Aufgabe (CHAT/BIRTHDAY/LIVE), siehe oben.
+          output_config: { effort },
         }, { timeout, maxRetries });
         if (response.stop_reason === 'refusal') return { failed: 'refusal' };
         if (response.stop_reason === 'max_tokens') return { failed: 'abgeschnitten' };
