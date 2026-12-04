@@ -5,6 +5,7 @@
 // den Server nie (es ist nur für den Alters-Zusatz im Glückwunsch gedacht).
 import { sanitizeName, sanitizeInput, normalize } from './ai-guard.js';
 import { isLeapYear, MONTH_NAMES } from './birthdays.js';
+import { RESERVED_NAMES, kiEnabled, cleanKiHint } from './store.js';
 
 export const BIRTHDAY_TOOL_NAME = 'geburtstage_nachschlagen';
 export const BIRTHDAY_TOOL_LIMIT = 10;
@@ -34,6 +35,60 @@ export const BIRTHDAY_TOOL = {
     additionalProperties: false,
   },
 };
+
+// ---------------------------------------------------------------- Textbefehle
+export const COMMAND_TOOL_NAME = 'befehl_ausfuehren';
+
+/** Namen der Textbefehle, die die KI auslösen darf: im Panel freigegeben, nicht reserviert. */
+export function aiCommandNames(commands) {
+  return Object.keys(commands ?? {})
+    .filter((name) => !RESERVED_NAMES.includes(name) && kiEnabled(commands[name]))
+    .sort();
+}
+
+/**
+ * Werkzeug-Definition aus den aktuell geladenen Textbefehlen, oder null, wenn keiner
+ * freigegeben ist. Wird pro Antwort neu gebaut, ist also nach einem Reload aktuell.
+ * Beschreibung und Hinweis stammen aus dem Panel und werden wie die Persona gesäubert.
+ */
+export function buildCommandTool(commands) {
+  const names = aiCommandNames(commands);
+  if (!names.length) return null;
+  const list = names.map((name) => {
+    const c = commands[name];
+    const hint = cleanKiHint(c.kiHinweis);
+    return `- ${name}: ${cleanKiHint(c.description)}${hint ? ` (passt: ${hint})` : ''}${c.target === true ? ' [braucht ein Ziel]' : ''}`;
+  });
+  return {
+    name: COMMAND_TOOL_NAME,
+    description:
+      'Führt einen Textbefehl dieses Discord-Servers aus: Der Bot postet dessen festen Text als eigene Nachricht ' +
+      'in den Kanal, vor deiner Antwort. Nur nutzen, wenn die Person erkennbar möchte, dass du so etwas tust. ' +
+      'Höchstens ein Befehl pro Nachricht. Befehle mit "[braucht ein Ziel]" richten sich an eine andere Person: ' +
+      'gib dann bei "ziel" ihre Nummer aus der Liste "Erwähnte Personen" an.\nVerfügbare Befehle:\n' + list.join('\n'),
+    strict: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        befehl: { type: 'string', enum: names, description: 'Name des Befehls.' },
+        ziel: { type: 'integer', description: 'Nur bei Befehlen mit Ziel: Nummer der Person aus der Liste "Erwähnte Personen".' },
+      },
+      required: ['befehl'],
+      additionalProperties: false,
+    },
+  };
+}
+
+/** Liste der möglichen Ziele für den Prompt: nur Nummer + Anzeigename, nie IDs. */
+export function targetListText(targets) {
+  if (!targets?.length) return 'Erwähnte Personen: niemand (außer dir und der Person, die schreibt).';
+  return `Erwähnte Personen (mögliche Ziele für Befehle):\n${targets.map((t, i) => `${i + 1}. ${sanitizeName(t.name, 40)}`).join('\n')}`;
+}
+
+/** Pings für einen Befehlstext der KI: nur der Ziel-User, nie @everyone/@here, keine Rollen. */
+export function commandAllowedMentions(targetId) {
+  return { parse: [], users: targetId ? [String(targetId)] : [] };
+}
 
 // ---------------------------------------------------------------- Stream-Status
 export const STREAM_TOOL_NAME = 'stream_status';

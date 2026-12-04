@@ -227,6 +227,28 @@ einschaltbar (Standard: alles aus):
 - **Stream-Status nachsehen** (eigener Schalter, braucht die Twitch-Zugangsdaten) — fragt
   jemand „Ist gerade Stream?“, prüft die KI per Werkzeug, ob der Twitch-Kanal live ist, und
   nennt Titel, Spiel und Dauer. Keine Personendaten.
+- **Befehle per Erwähnung** (nur zusammen mit den Erwähnungen) — „@Bot schmeiß mal 'ne
+  Runde!“ führt einen Textbefehl wie `/eierlikoer` genauso aus wie der Slash-Befehl (gleiche
+  Zufallsantwort), als eigene Nachricht vor dem kurzen Satz des Bots. Details unten.
+
+**Befehle per Erwähnung.** Jeder Textbefehl hat im Panel-Editor zwei zusätzliche Felder:
+
+- **„KI-Stimme darf ihn per Erwähnung auslösen“** — Standard: an, für bestehende und neue
+  Befehle. Nur freigegebene Befehle bekommt die KI angeboten; `/live` und `/geburtstag` nie
+  (die haben eigene Werkzeuge).
+- **„Hinweis für die KI-Stimme“** (optional, max. 200 Zeichen) — wann der Befehl passt, z. B.
+  „wenn jemand eine Runde ausgeben, anstoßen oder einen trinken will“. Die Discord-
+  Beschreibung (100 Zeichen) ist für Menschen, der Hinweis nur für die KI. Wird wie die
+  Persona gesäubert.
+
+Befehle mit `{ziel}` treffen immer eine **dritte Person**, die in derselben Nachricht per @
+erwähnt ist — nie die schreibende Person, nie den Bot. Die KI sieht nur eine nummerierte
+Liste von Anzeigenamen und nennt eine Nummer; die Discord-ID setzt der Bot ein. Ist niemand
+Drittes erwähnt (oder die Nummer ungültig), wird nichts gepostet und die KI fragt nach, wer
+gemeint ist. **Höchstens ein Befehl pro Nachricht.** Der Befehlstext ist fester Text aus
+`commands.json` und pingt nur die Ziel-Person (nie @everyone/@here); der eigene Satz der KI
+läuft weiter durch alle Filter. Limits, Cooldown, Tageslimit und Kanal-Freigabe gelten
+unverändert. Log-Zeile: `[ki] befehl: eierlikoer` (ohne Nachrichteninhalt).
 
 Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
 man will (leer = Discord-Name). Kosten deckelt ein Tageslimit, Spam ein Limit pro Person.

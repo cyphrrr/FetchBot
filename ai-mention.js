@@ -45,3 +45,24 @@ export function mentionText(message, botUserId, botRoleId = null) {
     .replace(/<a?:(\w+):\d+>/g, ':$1:')
     .trim();
 }
+
+/**
+ * Mögliche Ziele für einen Befehl der KI: alle Nutzer, die im Text per @ erwähnt sind,
+ * in der Reihenfolge des Texts, ohne den Bot selbst und ohne den Autor. Nur echte
+ * <@id>-Erwähnungen zählen — der Ping einer "Antworten"-Nachricht nicht.
+ * Rückgabe [{ id, name }], name = Anzeigename auf dem Server.
+ */
+export function mentionTargets(message, botUserId) {
+  const m = message?.mentions;
+  const authorId = message?.author?.id;
+  const seen = new Set();
+  const out = [];
+  for (const [, id] of String(message?.content ?? '').matchAll(/<@!?(\d+)>/g)) {
+    if (id === botUserId || id === authorId || seen.has(id)) continue;
+    const user = m?.users?.get(id);
+    if (!user) continue;
+    seen.add(id);
+    out.push({ id, name: m.members?.get(id)?.displayName ?? user.globalName ?? user.username ?? 'jemand' });
+  }
+  return out;
+}

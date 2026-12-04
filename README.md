@@ -224,6 +224,27 @@ under **KI-Stimme** (default: all off):
 - **Stream status lookup** (extra switch, needs the Twitch credentials) — asked "is the
   stream on?", the AI checks via a tool whether the Twitch channel is live and reports
   title, game and uptime. No personal data involved.
+- **Commands via mention** (only with mention replies) — "@Bot buy a round!" runs a text
+  command such as `/eierlikoer` exactly like the slash command (same random reply), posted
+  as its own message before the bot's short comment. Details below.
+
+**Commands via mention.** Each text command has two extra fields in the panel editor:
+
+- **"AI voice may trigger it via mention"** — on by default for existing and new commands.
+  Only enabled commands are offered to the AI; `/live` and `/geburtstag` never (they have
+  their own tools).
+- **"Hint for the AI voice"** (optional, max. 200 chars) — when the command fits, e.g.
+  "when someone wants to buy a round or raise a glass". The Discord description (100 chars)
+  is for humans; this one is only for the AI. Cleaned like the persona.
+
+Commands with `{ziel}` always target a **third person** mentioned with @ in the same
+message — never the author, never the bot. The AI only sees a numbered list of display
+names and picks a number; the bot inserts the Discord ID. No third person mentioned (or an
+invalid number) → nothing is posted and the AI asks who is meant. **At most one command per
+message.** The command text is fixed text from `commands.json` and only pings the target
+user (never @everyone/@here); the AI's own sentence still runs through all filters. Rate
+limits, cooldown, daily cap and channel allow-list apply unchanged. Log line:
+`[ki] befehl: eierlikoer` (no message content).
 
 Name and personality are set per deployment in the panel (empty name = the Discord bot
 name). A daily cap limits cost, a per-person limit stops spam. The panel shows **counters

@@ -151,6 +151,14 @@
     </div>
     <div class="hint" id="targetHint" hidden>Schreibe <b>{ziel}</b> in die Antworten — dort erscheint die Erwähnung.</div>
 
+    <div class="check">
+      <input type="checkbox" id="fKi">
+      <label for="fKi" style="margin:0; color:var(--text)">KI-Stimme darf ihn per Erwähnung auslösen</label>
+    </div>
+    <label for="fKiHint">Hinweis für die KI-Stimme <span id="kiHintCount"></span></label>
+    <input type="text" id="fKiHint" autocomplete="off" maxlength="200" placeholder="optional, z.B. wenn jemand eine Runde ausgeben oder anstoßen will">
+    <div class="hint">Wann der Befehl passt. Sieht nur die KI, nicht Discord. Ziel ist immer eine dritte, per @ erwähnte Person.</div>
+
     <label>Antworten (eine wird zufällig gewählt)</label>
     <div id="replyRows"></div>
     <button type="button" class="btn" id="addReply">+ Antwort</button>
@@ -279,7 +287,7 @@ async function refreshStatus() {
 // ============================================================
 // Modul: Befehle
 // ============================================================
-let rules = { nameRule: '^[a-z0-9_-]{1,32}$', descriptionMax: 100, replyMax: 1900, targetToken: '{ziel}' };
+let rules = { nameRule: '^[a-z0-9_-]{1,32}$', descriptionMax: 100, replyMax: 1900, targetToken: '{ziel}', kiHintMax: 200 };
 
 async function renderCommands(page) {
   const data = await api('/api/commands');
@@ -322,6 +330,13 @@ async function renderCommands(page) {
       const badge = document.createElement('span');
       badge.className = 'badge';
       badge.textContent = '@ Ziel';
+      card.append(badge);
+    }
+    if (entry.ki === false) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = 'ohne KI';
+      badge.title = 'Die KI-Stimme darf diesen Befehl nicht per Erwähnung auslösen';
       card.append(badge);
     }
 
@@ -388,6 +403,8 @@ const editor = document.getElementById('editor');
 const fName = document.getElementById('fName');
 const fDesc = document.getElementById('fDesc');
 const fTarget = document.getElementById('fTarget');
+const fKi = document.getElementById('fKi');
+const fKiHint = document.getElementById('fKiHint');
 const replyRows = document.getElementById('replyRows');
 const editorError = document.getElementById('editorError');
 let editingName = null; // null = neu anlegen
@@ -412,6 +429,9 @@ function addReplyRow(value = '') {
 document.getElementById('addReply').onclick = () => addReplyRow();
 fTarget.onchange = () => { document.getElementById('targetHint').hidden = !fTarget.checked; };
 fName.oninput = () => { fName.value = fName.value.toLowerCase(); };
+fKiHint.oninput = () => {
+  document.getElementById('kiHintCount').textContent = `(${fKiHint.value.length}/${rules.kiHintMax})`;
+};
 fDesc.oninput = () => {
   document.getElementById('descCount').textContent = `(${fDesc.value.length}/${rules.descriptionMax})`;
 };
@@ -424,6 +444,9 @@ function openEditor(name, entry) {
   fDesc.oninput();
   fTarget.checked = entry?.target === true;
   fTarget.onchange();
+  fKi.checked = entry?.ki !== false; // Standard: an
+  fKiHint.value = entry?.kiHinweis ?? '';
+  fKiHint.oninput();
   replyRows.replaceChildren();
   for (const r of entry?.replies ?? ['']) addReplyRow(r);
   editorError.textContent = '';
@@ -438,6 +461,7 @@ function validateForm() {
   const description = fDesc.value.trim();
   const replies = [...replyRows.querySelectorAll('input')].map((i) => i.value).filter((v) => v.trim());
   const target = fTarget.checked;
+  const kiHinweis = fKiHint.value.trim();
   const usesToken = replies.some((r) => r.includes(rules.targetToken));
 
   if (!new RegExp(rules.nameRule).test(name)) return { error: 'Name: nur a-z, 0-9, - und _, max 32 Zeichen' };
@@ -446,9 +470,10 @@ function validateForm() {
   if (replies.length === 0) return { error: 'Mindestens eine Antwort angeben' };
   if (replies.some((r) => r.length > rules.replyMax)) return { error: `Antworten: max ${rules.replyMax} Zeichen` };
   if (target && !usesToken) return { error: `Ziel ist aktiv, aber ${rules.targetToken} kommt in keiner Antwort vor` };
+  if (kiHinweis.length > rules.kiHintMax) return { error: `Hinweis für die KI-Stimme: max ${rules.kiHintMax} Zeichen` };
   if (!target && usesToken) return { error: `${rules.targetToken} benutzt — dann muss "richtet sich an jemanden" aktiv sein` };
 
-  return { value: { name, description, ...(target && { target: true }), replies } };
+  return { value: { name, description, ...(target && { target: true }), ki: fKi.checked, ...(kiHinweis && { kiHinweis }), replies } };
 }
 
 document.getElementById('saveBtn').onclick = async () => {

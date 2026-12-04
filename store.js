@@ -15,6 +15,13 @@ export const NAME_RULE = /^[a-z0-9_-]{1,32}$/;
 // Platzhalter in replies, wird durch die Erwähnung des angegebenen Users ersetzt.
 export const TARGET_TOKEN = '{ziel}';
 export const TARGET_OPTION = 'wen';
+// Namen, die im Code definierte Befehle belegen (/live, /geburtstag). Auch reserviert,
+// wenn der Code-Befehl gerade deaktiviert ist. Solche Einträge in commands.json werden
+// ignoriert und stehen auch nie im KI-Werkzeug (die haben eigene Werkzeuge).
+export const RESERVED_NAMES = ['live', 'geburtstag'];
+// "Hinweis für die KI": wann der Befehl passt. Die Discord-Beschreibung (100 Zeichen)
+// ist für Menschen gedacht, das hier nur für die KI-Stimme.
+export const KI_HINT_MAX = 200;
 
 // Für das Panel, damit Client- und Server-Validierung dieselbe Quelle haben.
 export const RULES = {
@@ -23,7 +30,26 @@ export const RULES = {
   descriptionMax: 100,
   replyMax: 1900,
   targetToken: TARGET_TOKEN,
+  kiHintMax: KI_HINT_MAX,
 };
+
+/**
+ * Hinweis aus dem Panel säubern wie die Persona: keine Begrenzer-Fälschung (<<< >>>),
+ * keine Steuerzeichen, eine Zeile, Länge gekappt. Landet in der Werkzeug-Beschreibung.
+ */
+export function cleanKiHint(text) {
+  return String(text ?? '')
+    .replace(/<{2,}|>{2,}/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, KI_HINT_MAX);
+}
+
+/** Darf die KI-Stimme diesen Befehl per Erwähnung auslösen? Standard: ja. */
+export function kiEnabled(entry) {
+  return entry?.ki !== false;
+}
 
 /** Prüft einen einzelnen Eintrag. Gibt eine deutsche Fehlermeldung zurück oder null. */
 export function validateEntry(name, entry) {
@@ -41,6 +67,9 @@ export function validateEntry(name, entry) {
   if (usesTarget && entry.target !== true) return `${TARGET_TOKEN} benutzt, aber "target": true fehlt`;
   // Sonst müsste man beim Aufruf jemanden angeben, ohne dass er vorkommt.
   if (entry.target === true && !usesTarget) return `"target": true gesetzt, aber ${TARGET_TOKEN} kommt in keiner Antwort vor`;
+  if (entry.ki !== undefined && typeof entry.ki !== 'boolean') return '"ki" muss true oder false sein';
+  if (entry.kiHinweis !== undefined && (typeof entry.kiHinweis !== 'string' || entry.kiHinweis.length > KI_HINT_MAX))
+    return `Hinweis für die KI: Text mit max ${KI_HINT_MAX} Zeichen`;
   return null;
 }
 
@@ -49,9 +78,24 @@ export function normalizeEntry(entry) {
   const clean = {
     description: entry.description,
     ...(entry.target === true && { target: true }),
+    // Standard "an" wird nicht gespeichert, nur das Abschalten.
+    ...(entry.ki === false && { ki: false }),
+    ...(cleanKiHint(entry.kiHinweis) && { kiHinweis: cleanKiHint(entry.kiHinweis) }),
     replies: entry.replies.map((r) => String(r)),
   };
   return clean;
+}
+
+/**
+ * Text eines Textbefehls, wie er gepostet wird: eine zufällige Antwort, {ziel} durch
+ * die Erwähnung ersetzt. Gemeinsam für Slash-Befehl und KI-Werkzeug, damit beide
+ * garantiert gleich bleiben. null = Befehl braucht ein Ziel, aber keins angegeben.
+ */
+export function renderTextCommand(entry, { targetId = null, random = Math.random } = {}) {
+  if (entry.target === true && !targetId) return null;
+  const list = entry.replies;
+  const reply = list[Math.floor(random() * list.length)];
+  return entry.target === true ? reply.replaceAll(TARGET_TOKEN, `<@${targetId}>`) : reply;
 }
 
 /**
