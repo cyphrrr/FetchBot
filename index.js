@@ -136,8 +136,21 @@ const ai = aiAvailable
     model: aiModel,
     wordList: aiWordList,
     getConfig: () => ({ ...settings.ai, name: aiName() }),
+    getBirthdays: aiBirthdayEntries,
   })
   : null;
+
+/**
+ * Für das Nachschlage-Werkzeug der KI: Anzeigename + "MM-DD" aller Eingetragenen,
+ * die noch auf dem Server sind. Das Jahr wird hier bewusst weggelassen.
+ */
+async function aiBirthdayEntries() {
+  const members = new Map((await getGuildMembers()).map((m) => [m.id, m]));
+  return Object.entries(birthdays).flatMap(([id, b]) => {
+    const m = members.get(id);
+    return m && b?.date ? [{ name: m.name, tag: m.tag, date: b.date }] : [];
+  });
+}
 
 // /live braucht alle drei Twitch-Werte; fehlt einer, wird der Befehl weggelassen.
 const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
@@ -833,7 +846,7 @@ function getAiState() {
 function setAiSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const next = { ...settings.ai };
-  for (const key of ['mentionReplies', 'birthday', 'live']) {
+  for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup']) {
     if (d[key] !== undefined) next[key] = d[key] === true;
   }
   if (d.name !== undefined) {
@@ -1146,7 +1159,7 @@ if (ADMIN_PASSWORD) {
         ...birthdayScheduler.status(),
       },
       ai: ai
-        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live'].filter((k) => settings.ai[k]), ...ai.status().usage }
+        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live', 'birthdayLookup'].filter((k) => settings.ai[k]), ...ai.status().usage }
         : { available: false },
     }),
     getCommands: () => textCommands,
@@ -1206,7 +1219,7 @@ client.once('clientReady', async () => {
   if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
   birthdayScheduler.start();
   console.log(ai
-    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
+    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live', 'birthdayLookup'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
     : '[ki] aus — ANTHROPIC_API_KEY fehlt');
 });
 

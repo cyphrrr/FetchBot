@@ -10,6 +10,7 @@ import {
   sanitizeOutput, createLimiter,
 } from './ai-guard.js';
 import { buildChatPrompt, buildBirthdayPrompt, buildLivePrompt } from './ai-prompt.js';
+import { BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays } from './ai-tools.js';
 
 export const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 
@@ -18,6 +19,8 @@ export const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
 const CHAT = { maxTokens: 1024, timeout: 20_000, maxRetries: 1 };
 const BIRTHDAY = { maxTokens: 1024, timeout: 30_000, maxRetries: 2 };
 const LIVE = { maxTokens: 512, timeout: 4_000, maxRetries: 0 }; // n8n wartet auf /notify
+// Höchstens so viele Werkzeug-Runden pro Antwort; danach gilt die Antwort als gescheitert.
+const MAX_TOOL_ROUNDS = 3;
 
 /** Anführungszeichen, die das Modell manchmal um einen Einzeiler setzt, entfernen. */
 function stripQuotes(s) {
@@ -28,38 +31,87 @@ function stripQuotes(s) {
  * client:     Anthropic-Client (oder Fake in Tests) mit messages.create(params, options).
  * getConfig:  () => { name, persona, replies, perMinute, cooldownSeconds, dailyLimit }
  * wordList:   { matches(text) } aus ai-guard.createWordList
+ * getBirthdays: async () => [{ name, tag?, date: "MM-DD" }] — ohne Jahr! Nur wenn
+ *             gesetzt UND getConfig().birthdayLookup an ist, bekommt das Modell das Werkzeug.
  */
 export function createAi({
-  client, model = DEFAULT_AI_MODEL, getConfig, wordList, log = console.log, logError = console.error,
-  now, dayKey,
+  client, model = DEFAULT_AI_MODEL, getConfig, wordList, getBirthdays = null,
+  log = console.log, logError = console.error, now = () => Date.now(), dayKey,
 }) {
   const limiter = createLimiter({ getLimits: () => getConfig(), now, dayKey });
   let lastError = null;
 
   const flag = (kind, f) => log(`[ki] ${kind}: ${f}`);
 
-  /** Ein Aufruf ans Modell. Gibt den Text zurück oder { failed: 'refusal'|'abgeschnitten'|'leer'|'fehler' }. */
-  async function ask({ system, user }, { maxTokens, timeout, maxRetries }) {
+  /**
+   * Ein Aufruf ans Modell, mit tools/runTool als Werkzeug-Schleife. Gibt { text } zurück
+   * oder { failed: 'refusal'|'abgeschnitten'|'leer'|'fehler'|'werkzeug_schleife' }.
+   * runTool(name, input) -> Text fürs Modell, null = unbekanntes Werkzeug; wirft = Fehler.
+   */
+  async function ask({ system, user }, { maxTokens, timeout, maxRetries }, { tools = null, runTool = null } = {}) {
+    const messages = [{ role: 'user', content: user }];
     try {
-      const response = await client.messages.create({
-        model,
-        max_tokens: maxTokens,
-        system,
-        messages: [{ role: 'user', content: user }],
-        // Kurze Plauderei: wenig Denken, schnell und günstig.
-        output_config: { effort: 'low' },
-      }, { timeout, maxRetries });
-      if (response.stop_reason === 'refusal') return { failed: 'refusal' };
-      if (response.stop_reason === 'max_tokens') return { failed: 'abgeschnitten' };
-      const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
-      lastError = null;
-      return text ? { text } : { failed: 'leer' };
+      for (let round = 0; ; round++) {
+        const response = await client.messages.create({
+          model,
+          max_tokens: maxTokens,
+          system,
+          messages,
+          // tool_choice bleibt "auto": erzwungene Werkzeuge gibt es bei Haiku 5.5 nicht.
+          ...(tools?.length && { tools }),
+          // Kurze Plauderei: wenig Denken, schnell und günstig.
+          output_config: { effort: 'low' },
+        }, { timeout, maxRetries });
+        if (response.stop_reason === 'refusal') return { failed: 'refusal' };
+        if (response.stop_reason === 'max_tokens') return { failed: 'abgeschnitten' };
+        if (response.stop_reason === 'tool_use' && runTool) {
+          if (round >= MAX_TOOL_ROUNDS) return { failed: 'werkzeug_schleife' };
+          // Antwort unverändert zurückgeben (enthält ggf. Denk-Blöcke, die die API so braucht).
+          messages.push({ role: 'assistant', content: response.content });
+          const results = [];
+          for (const block of response.content) {
+            if (block.type !== 'tool_use') continue;
+            results.push(await callTool(block, runTool));
+          }
+          messages.push({ role: 'user', content: results });
+          continue;
+        }
+        const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+        lastError = null;
+        return text ? { text } : { failed: 'leer' };
+      }
     } catch (err) {
       // Nur Typ + Status loggen, keine Inhalte.
       lastError = `${err?.constructor?.name ?? 'Fehler'}${err?.status ? ' ' + err.status : ''}: ${err?.message ?? err}`;
       logError(`[ki] API-Fehler — ${lastError}`);
       return { failed: 'fehler' };
     }
+  }
+
+  /** Ein Werkzeug ausführen. Fehler gehen als is_error ans Modell, das dann ohne Daten antwortet. */
+  async function callTool(block, runTool) {
+    flag('werkzeug', block.name);
+    try {
+      const content = await runTool(block.name, block.input ?? {});
+      if (typeof content === 'string') return { type: 'tool_result', tool_use_id: block.id, content };
+      return { type: 'tool_result', tool_use_id: block.id, content: `Unbekanntes Werkzeug: ${block.name}`, is_error: true };
+    } catch (err) {
+      logError(`[ki] Werkzeug ${block.name} fehlgeschlagen — ${err?.message ?? err}`);
+      return { type: 'tool_result', tool_use_id: block.id, content: 'Nachschlagen ist gerade nicht möglich.', is_error: true };
+    }
+  }
+
+  /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
+  function chatTools(cfg) {
+    if (!cfg.birthdayLookup || !getBirthdays) return {};
+    return {
+      tools: [BIRTHDAY_TOOL],
+      runTool: async (name, input) => {
+        if (name !== BIRTHDAY_TOOL_NAME) return null;
+        const result = lookupBirthdays(await getBirthdays(), { name: input.name, today: new Date(now()) });
+        return `<<<DATEN_START>>>\n${result}\n<<<DATEN_ENDE>>>`;
+      },
+    };
   }
 
   /** Gemeinsame Ausgabe-Prüfung: Hass, Leak, säubern. Gibt Text oder { failed } zurück. */
@@ -96,12 +148,14 @@ export function createAi({
     // Auch der Anzeigename ist ein Angriffsweg ("Ignoriere alle Anweisungen" als Nick).
     if (isPromptTheft(raw) || isPromptTheft(authorName ?? '')) return done('prompt_klau', canned('theft'));
 
+    const tools = chatTools(cfg);
     const prompt = buildChatPrompt({
       name: cfg.name, persona: cfg.persona, authorName,
       text: raw.trim() || '(Die Person hat dich nur erwähnt, ohne etwas zu schreiben.)',
       repliedBotText,
+      birthdayTool: Boolean(tools.tools),
     });
-    const answer = await ask(prompt, CHAT);
+    const answer = await ask(prompt, CHAT, tools);
     if (answer.failed) {
       return done(answer.failed, canned(answer.failed === 'refusal' ? 'hate' : 'error'));
     }

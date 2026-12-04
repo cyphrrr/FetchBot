@@ -213,6 +213,10 @@ under **KI-Stimme** (default: all off):
 - **Birthday greetings** — the AI writes a template with `{user}`; **no** names, IDs or
   ages are sent to the API.
 - **Go-live line** — one sentence from stream title and game (~4 s max, else the fixed text).
+- **Birthday lookup** (extra switch, only with mention replies) — asked "when is Lena's
+  birthday?" or "who's next?", the AI calls a lookup tool. Only then are display names
+  with **day and month** (max. 10) sent to the API; the birth year never leaves the server,
+  so the bot cannot tell anyone's age. The answer is public in the channel.
 
 Name and personality are set per deployment in the panel (empty name = the Discord bot
 name). A daily cap limits cost, a per-person limit stops spam.
