@@ -40,8 +40,14 @@ export function createAi({
 }) {
   const limiter = createLimiter({ getLimits: () => getConfig(), now, dayKey });
   let lastError = null;
+  // Zähler pro Kennzeichen seit dem Start (nur im Speicher). Zeigt im Panel, ob die
+  // Filter zu oft zuschlagen (viele prompt_klau/leak_gefiltert bei harmlosen Fragen).
+  const counts = {};
 
-  const flag = (kind, f) => log(`[ki] ${kind}: ${f}`);
+  const flag = (kind, f) => {
+    counts[f] = (counts[f] ?? 0) + 1;
+    log(`[ki] ${kind}: ${f}`);
+  };
 
   /**
    * Ein Aufruf ans Modell, mit tools/runTool als Werkzeug-Schleife. Gibt { text } zurück
@@ -90,7 +96,8 @@ export function createAi({
 
   /** Ein Werkzeug ausführen. Fehler gehen als is_error ans Modell, das dann ohne Daten antwortet. */
   async function callTool(block, runTool) {
-    flag('werkzeug', block.name);
+    counts.werkzeug = (counts.werkzeug ?? 0) + 1;
+    log(`[ki] werkzeug: ${block.name}`);
     try {
       const content = await runTool(block.name, block.input ?? {});
       if (typeof content === 'string') return { type: 'tool_result', tool_use_id: block.id, content };
@@ -204,6 +211,6 @@ export function createAi({
     reply,
     birthdayGreeting,
     liveLine,
-    status: () => ({ model, usage: limiter.usage(), lastError }),
+    status: () => ({ model, usage: limiter.usage(), lastError, counts: { ...counts } }),
   };
 }

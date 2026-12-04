@@ -1291,6 +1291,14 @@ const AI_FLAG_TEXT = {
   fehler: 'API-Fehler',
   tag: 'Tageslimit erreicht',
 };
+/** Kurzform für die Zähler-Zeile. */
+const AI_FLAG_SHORT = {
+  ok: 'Antworten', prompt_klau: 'Prompt-Klau', hass: 'Wortliste', zu_lang: 'zu lang',
+  hass_in_antwort: 'Wortliste (Antwort)', leak_gefiltert: 'Leak gefiltert', refusal: 'abgelehnt',
+  abgeschnitten: 'abgeschnitten', leer: 'leer', fehler: 'Fehler', tag: 'Tageslimit',
+  rate: 'Minutenlimit', cooldown: 'Abstand', sperre: 'gesperrt', werkzeug: 'Werkzeug-Aufrufe',
+  werkzeug_schleife: 'Werkzeug-Schleife', platzhalter_fehlt: 'Platzhalter fehlt',
+};
 const AI_REPLY_KINDS = [
   ['theft', 'Bei Prompt-Klau / Jailbreak'],
   ['hate', 'Bei Hass / Beleidigung (ohne Witz)'],
@@ -1326,6 +1334,14 @@ async function renderAi(page) {
   }
   where.append(note(`Modell: ${data.model} · heute ${status.usage.used} von ${status.usage.limit} Aufrufen verbraucht`));
   if (status.lastError) where.append(note('Letzter API-Fehler: ' + status.lastError, 'var(--danger)'));
+  // Zähler pro Kennzeichen seit dem Start: viele prompt_klau/leak_gefiltert bei
+  // harmlosen Fragen heißt, die Filter sind zu streng (Konter stehen öffentlich im Kanal).
+  const counts = Object.entries(status.counts ?? {}).sort((a, b) => b[1] - a[1]);
+  if (counts.length) {
+    const filtered = counts.filter(([k]) => ['prompt_klau', 'hass', 'leak_gefiltert', 'hass_in_antwort'].includes(k)).reduce((s, [, n]) => s + n, 0);
+    where.append(note('Seit dem Start: ' + counts.map(([k, n]) => `${AI_FLAG_SHORT[k] ?? k} ${n}`).join(' · ')
+      + (filtered ? ' — Fallen viele Filter-Treffer auf harmlose Fragen, unter „Testen“ nachstellen.' : '')));
+  }
   where.append(note('Bei Geburtstagsgrüßen gehen keine Namen, IDs oder Alter an die KI — sie schreibt nur eine Vorlage mit {user}. Klappt etwas nicht, nimmt der Bot still die festen Texte.'));
   where.append(note('Nachschlagen: Fragt jemand den Bot nach Geburtstagen, bekommt die KI nur dann Anzeigenamen mit Tag und Monat (höchstens 10 auf einmal). Das Geburtsjahr verlässt den Server nie. Die Antwort ist im Kanal für alle sichtbar.'));
   page.append(where);
