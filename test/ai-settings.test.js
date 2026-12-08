@@ -12,6 +12,7 @@ test('Frische Installation: KI überall aus, Standard-Persona und -Limits', () =
   assert.equal(a.live, false);
   assert.equal(a.birthdayLookup, false);
   assert.equal(a.liveLookup, false);
+  assert.equal(a.memberSearch, false);
   assert.deepEqual(a.channels, []);
   assert.equal(a.name, '');
   assert.equal(a.persona, DEFAULT_PERSONA);
@@ -88,9 +89,9 @@ test('KI-API nur mit Login und CSRF-Header', async () => {
 
 test('Speichern reicht nur bekannte Felder durch, Fehler kommen als 400', async () => {
   const cookie = await login();
-  let res = await call(cookie, '/api/ai', 'PUT', { mentionReplies: true, birthdayLookup: true, channels: ['123456789012345678'], persona: 'Hund', evil: 1 });
+  let res = await call(cookie, '/api/ai', 'PUT', { mentionReplies: true, birthdayLookup: true, memberSearch: true, channels: ['123456789012345678'], persona: 'Hund', evil: 1 });
   assert.equal(res.status, 200);
-  assert.deepEqual((await res.json()).settings, { mentionReplies: true, birthdayLookup: true, channels: ['123456789012345678'], persona: 'Hund' });
+  assert.deepEqual((await res.json()).settings, { mentionReplies: true, birthdayLookup: true, memberSearch: true, channels: ['123456789012345678'], persona: 'Hund' });
   res = await call(cookie, '/api/ai', 'PUT', { dailyLimit: 0 });
   assert.equal(res.status, 400);
   assert.equal((await (await call(cookie, '/api/ai')).json()).settings.persona, 'Hund');

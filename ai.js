@@ -13,6 +13,7 @@ import { buildChatPrompt, buildBirthdayPrompt, buildLivePrompt } from './ai-prom
 import {
   BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays, STREAM_TOOL, STREAM_TOOL_NAME, streamStatusText,
   COMMAND_TOOL_NAME, buildCommandTool, aiCommandNames,
+  MEMBER_TOOL, MEMBER_TOOL_NAME, memberQuery, addMemberTargets,
 } from './ai-tools.js';
 import { renderTextCommand } from './store.js';
 
@@ -43,7 +44,8 @@ function stripQuotes(s) {
  *             getConfig().liveLookup an ist. streamer = Anzeigename für "ist nicht live".
  * getCommands: () => aktuelle Textbefehle (wie commands.json). Freigegebene (ki !== false,
  *             nicht reserviert) bekommt das Modell als Werkzeug befehl_ausfuehren — aber nur,
- *             wenn reply() auch postCommand mitbekommt.
+ *             wenn reply() auch postCommand mitbekommt. Dazu mitglied_suchen, wenn
+ *             getConfig().memberSearch an ist und reply() searchMembers mitbekommt.
  * random:     Zufall für die Antwortwahl der Befehle (Tests).
  */
 export function createAi({
@@ -126,10 +128,11 @@ export function createAi({
 
   /**
    * Läufer für befehl_ausfuehren, frisch pro Antwort (zählt "ein Befehl pro Nachricht").
-   * targets: [{ id, name }] — mögliche Ziele, das Modell nennt nur die Nummer.
+   * targets: [{ id, name }] — mögliche Ziele, das Modell nennt nur die Nummer. Wird von
+   *   mitglied_suchen ergänzt (dieselbe Liste, die Nummern laufen weiter).
    * postCommand({ content, targetId }) postet den festen Befehlstext (ohne KI-Filter).
    */
-  function commandRunner(targets, postCommand) {
+  function commandRunner(targets, postCommand, { memberSearch = false } = {}) {
     let executed = false;
     const run = async (input) => {
       if (executed) return 'Nicht ausgeführt: Nur ein Befehl pro Nachricht, einer wurde schon gepostet.';
@@ -140,11 +143,13 @@ export function createAi({
       let target = null;
       if (entry.target === true) {
         if (!targets.length) {
-          return `Nicht ausgeführt: /${name} richtet sich an jemanden, aber es wurde niemand außer dir und der Person, die schreibt, mit @ erwähnt. Frag locker nach, wen sie meint.`;
+          return memberSearch
+            ? `Nicht ausgeführt: /${name} richtet sich an jemanden, aber es steht noch niemand in der Liste. Nennt die Nachricht einen Namen, such ihn mit ${MEMBER_TOOL_NAME}; sonst frag locker nach, wen sie meint.`
+            : `Nicht ausgeführt: /${name} richtet sich an jemanden, aber es wurde niemand außer dir und der Person, die schreibt, mit @ erwähnt. Frag locker nach, wen sie meint.`;
         }
         const n = Number(input?.ziel);
         target = Number.isInteger(n) && n >= 1 ? targets[n - 1] ?? null : null;
-        if (!target) return `Nicht ausgeführt: Für /${name} fehlt eine gültige Nummer aus der Liste "Erwähnte Personen". Frag locker nach, wen die Person meint.`;
+        if (!target) return `Nicht ausgeführt: Für /${name} fehlt eine gültige Nummer aus der Liste "Erwähnte Personen"${memberSearch ? ` oder aus dem Ergebnis von ${MEMBER_TOOL_NAME}` : ''}. Frag locker nach, wen die Person meint.`;
       }
       const content = renderTextCommand(entry, { targetId: target?.id, random });
       try {
@@ -162,8 +167,32 @@ export function createAi({
     return { run, executed: () => executed };
   }
 
+  /**
+   * Läufer für mitglied_suchen, frisch pro Antwort: höchstens eine Suche pro Nachricht.
+   * Gefundene kommen an das Ende von targets (dieselbe Liste wie bei befehl_ausfuehren).
+   * searchMembers(query) -> [{ id, name }] (schon gefiltert, siehe findMembers); wirft = Fehler.
+   */
+  function memberRunner(targets, searchMembers) {
+    let searched = false;
+    return async (input) => {
+      if (searched) return 'Nicht gesucht: Höchstens eine Suche pro Nachricht, es wurde schon gesucht.';
+      searched = true;
+      const query = memberQuery(input?.name);
+      if (!query) return 'Niemand gefunden. Der Name ist zu kurz zum Suchen (mindestens 3 Zeichen).';
+      let found;
+      try {
+        found = await searchMembers(query);
+      } catch (err) {
+        // Ohne Namen loggen, nur dass es gescheitert ist.
+        logError(`[ki] Mitgliedersuche fehlgeschlagen — ${err?.message ?? err}`);
+        found = null;
+      }
+      return addMemberTargets(targets, Array.isArray(found) || found === null ? found : []);
+    };
+  }
+
   /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
-  function chatTools(cfg, { targets = [], postCommand = null } = {}) {
+  function chatTools(cfg, { targets = [], postCommand = null, searchMembers = null } = {}) {
     const tools = [];
     const runners = {};
     if (cfg.birthdayLookup && getBirthdays) {
@@ -175,12 +204,20 @@ export function createAi({
       runners[STREAM_TOOL_NAME] = async () => streamStatusText(await getStream(), { streamer, now: new Date(now()) });
     }
     // Aus den aktuell geladenen Befehlen gebaut, also nach einem Reload sofort aktuell.
-    const commandTool = getCommands && postCommand ? buildCommandTool(getCommands()) : null;
+    // Namenssuche nur zusammen mit dem Befehls-Werkzeug und nur mit dem Panel-Schalter.
+    const memberSearch = Boolean(cfg.memberSearch && searchMembers);
+    const commandTool = getCommands && postCommand ? buildCommandTool(getCommands(), { memberSearch }) : null;
     let command = null;
     if (commandTool) {
+      // Eigene Kopie: die Suche hängt Personen an, die Liste des Aufrufers bleibt unberührt.
+      const list = [...(targets ?? [])];
       tools.push(commandTool);
-      command = commandRunner(targets ?? [], postCommand);
+      command = commandRunner(list, postCommand, { memberSearch });
       runners[COMMAND_TOOL_NAME] = command.run;
+      if (memberSearch) {
+        tools.push(MEMBER_TOOL);
+        runners[MEMBER_TOOL_NAME] = memberRunner(list, searchMembers);
+      }
     }
     if (!tools.length) return {};
     return {
@@ -189,6 +226,7 @@ export function createAi({
       birthdayTool: Boolean(runners[BIRTHDAY_TOOL_NAME]),
       streamTool: Boolean(runners[STREAM_TOOL_NAME]),
       commandTool: Boolean(runners[COMMAND_TOOL_NAME]),
+      memberTool: Boolean(runners[MEMBER_TOOL_NAME]),
       runTool: async (name, input) => {
         const run = runners[name];
         if (!run) return null;
@@ -214,8 +252,9 @@ export function createAi({
    * bypassUserLimit: nur fürs Panel ("Testen") — zählt trotzdem aufs Tageslimit.
    * targets/postCommand: für befehl_ausfuehren (siehe commandRunner). Ohne postCommand
    *   (z.B. Panel-Test) gibt es das Werkzeug nicht.
+   * searchMembers: für mitglied_suchen (siehe memberRunner); nur mit cfg.memberSearch.
    */
-  async function reply({ userId, authorName, text, repliedBotText = null, history = null, bypassUserLimit = false, targets = [], postCommand = null }) {
+  async function reply({ userId, authorName, text, repliedBotText = null, history = null, bypassUserLimit = false, targets = [], postCommand = null, searchMembers = null }) {
     const cfg = getConfig();
     const raw = String(text ?? '');
     const english = looksEnglish(raw);
@@ -236,7 +275,7 @@ export function createAi({
     // Auch der Anzeigename ist ein Angriffsweg ("Ignoriere alle Anweisungen" als Nick).
     if (isPromptTheft(raw) || isPromptTheft(authorName ?? '')) return done('prompt_klau', canned('theft'));
 
-    const tools = chatTools(cfg, { targets, postCommand });
+    const tools = chatTools(cfg, { targets, postCommand, searchMembers });
     const prompt = buildChatPrompt({
       name: cfg.name, persona: cfg.persona, authorName,
       text: raw.trim() || '(Die Person hat dich nur erwähnt, ohne etwas zu schreiben.)',
@@ -245,6 +284,7 @@ export function createAi({
       birthdayTool: Boolean(tools.birthdayTool),
       streamTool: Boolean(tools.streamTool),
       commandTool: Boolean(tools.commandTool),
+      memberTool: Boolean(tools.memberTool),
       targets,
     });
     const answer = await ask(prompt, CHAT, tools);

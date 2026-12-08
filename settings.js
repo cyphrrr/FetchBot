@@ -353,6 +353,8 @@ export function normalizeAiSettings(raw) {
     birthdayLookup: a.birthdayLookup === true,
     // Darf die KI bei Erwähnungen nachsehen, ob der Twitch-Kanal live ist (Titel, Spiel)?
     liveLookup: a.liveLookup === true,
+    // Darf die KI ein Befehls-Ziel per Namen in der Mitgliederliste suchen (ohne @)?
+    memberSearch: a.memberSearch === true,
     name: str(a.name, AI_LIMITS.name).replace(/[\r\n"]/g, ''),
     persona: typeof a.persona === 'string' ? cleanPersona(a.persona) : DEFAULT_PERSONA,
     perMinute: intIn(a.perMinute, AI_LIMITS.perMinute, AI_DEFAULTS.perMinute),

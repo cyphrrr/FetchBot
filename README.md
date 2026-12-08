@@ -229,6 +229,8 @@ under **KI-Stimme** (default: all off):
   command such as `/eierlikoer` exactly like the slash command (same random reply), posted
   as a reply to the message. That post *is* the answer; the AI adds no text of its own.
   Details below.
+- **Find targets by name** (extra switch, off by default, only with commands via mention) —
+  "@Bot poke m0og" then works without an @ in front of the name. Details below.
 
 **Commands via mention.** Each text command has two extra fields in the panel editor:
 
@@ -248,6 +250,20 @@ user (never @everyone/@here). Only when a command is *not* run does the AI answe
 (e.g. asking who is meant), and that text runs through all filters as usual. Rate
 limits, cooldown, daily cap and channel allow-list apply unchanged. Log line:
 `[ki] befehl: eierlikoer` (no message content).
+
+**Targets by name.** With the switch **"Ziele auch per Namen suchen"** the AI gets a second
+tool, `mitglied_suchen`: when the target is only named in the message, it first looks the
+name up in the member list. It searches server nickname, display name and username,
+case-insensitive, exact or as part of the name (3+ characters) — no fuzzy matching, so
+"moog" does not find "m0og". Only members who can see the message's channel (in a thread:
+the thread) qualify; never bots, never the author. At most 5 candidates, exact matches
+first; exactly one exact match → only that one. The AI again only sees a numbered list of
+display names (numbers continue "Erwähnte Personen"), the bot inserts the ID. One match → it
+runs the command; several → it asks who is meant (names without @); none → it says it can't
+find the person. At most one search per message. The lookup uses Discord's member search
+(with a limit) plus the member cache, never the full list. The bot cannot see whether
+someone is **online** (no presence intent) and says so. The switch applies immediately,
+no restart.
 
 Name and personality are set per deployment in the panel (empty name = the Discord bot
 name). A daily cap limits cost, a per-person limit stops spam. The panel shows **counters

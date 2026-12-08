@@ -79,8 +79,11 @@ const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's',
 // Zero-Width, Richtungszeichen, Word Joiner, BOM: unsichtbar, aber trennen Wörter.
 const INVISIBLE = /[​-‏‪-‮⁠-⁤﻿­]/g;
 
-/** NFKC, klein, unsichtbare Zeichen raus — ohne Leetspeak. */
-function plain(text) {
+/**
+ * NFKC, klein, unsichtbare Zeichen raus — ohne Leetspeak. Exportiert für die
+ * Namenssuche: dort darf "moog" nicht "m0og" finden, normalize() würde das tun.
+ */
+export function plain(text) {
   return String(text ?? '').normalize('NFKC').toLowerCase().replace(INVISIBLE, '');
 }
 

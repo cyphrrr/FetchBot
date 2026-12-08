@@ -18,7 +18,7 @@ import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { commandAllowedMentions } from './ai-tools.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
 import { cleanPersona, HISTORY_MAX } from './ai-prompt.js';
-import { botMentionKind, mentionText, channelAllowed, mentionTargets } from './ai-mention.js';
+import { botMentionKind, mentionText, channelAllowed, mentionTargets, searchMemberTargets } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
 } from './birthdays.js';
@@ -133,6 +133,9 @@ const aiWordList = createWordList(join(dirname(COMMANDS_FILE), 'ai-wortliste.txt
 });
 // /live braucht alle drei Twitch-Werte; fehlt einer, wird der Befehl weggelassen.
 const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
+
+/** An/Aus-Schalter der KI im Panel (für Speichern, Panel-Status und Startlog). */
+const AI_SWITCHES = ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch'];
 
 /** Name, unter dem die KI spricht: aus dem Panel, sonst der Discord-Name des Bots. */
 function aiName() {
@@ -625,6 +628,9 @@ async function handleAiMention(message) {
       // Mögliche Ziele für Befehle: per @ erwähnte Dritte (nie Autor, nie der Bot).
       // Die KI sieht davon nur Nummer + Anzeigename, die ID setzt der Code ein.
       targets: mentionTargets(message, client.user.id),
+      // Ziel per Namen (ohne @), nur mit Panel-Schalter "memberSearch": Suche über Discord
+      // + Cache, nur wer diesen Kanal sehen kann, nie Bots, nie Autor. Auch hier nur IDs im Code.
+      searchMembers: (query) => searchMemberTargets(message, query, client.user.id),
       // Befehlstext ist fester Text aus commands.json, ohne KI-Filter. Er IST die
       // Antwort (die KI schreibt danach nichts mehr) und kommt deshalb als Antwort auf
       // die Nachricht. Pingen darf er nur den Ziel-User, nicht die fragende Person.
@@ -990,7 +996,7 @@ function getAiState() {
 function setAiSettings(data) {
   const d = data && typeof data === 'object' ? data : {};
   const next = { ...settings.ai };
-  for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup']) {
+  for (const key of AI_SWITCHES) {
     if (d[key] !== undefined) next[key] = d[key] === true;
   }
   if (d.channels !== undefined) {
@@ -1304,7 +1310,7 @@ if (ADMIN_PASSWORD) {
         ...birthdayScheduler.status(),
       },
       ai: ai
-        ? { available: true, model: aiModel, on: ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]), ...ai.status().usage }
+        ? { available: true, model: aiModel, on: AI_SWITCHES.filter((k) => settings.ai[k]), ...ai.status().usage }
         : { available: false },
     }),
     getCommands: () => textCommands,
@@ -1370,7 +1376,7 @@ client.once('clientReady', async () => {
   if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
   birthdayScheduler.start();
   console.log(ai
-    ? `[ki] verfügbar (${aiModel}) — an: ${['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup'].filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
+    ? `[ki] verfügbar (${aiModel}) — an: ${AI_SWITCHES.filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
     : '[ki] aus — ANTHROPIC_API_KEY fehlt');
 });
 

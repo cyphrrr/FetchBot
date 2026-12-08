@@ -585,7 +585,7 @@ export function createAdminServer(ctx) {
     try {
       const b = req.body ?? {};
       const pick = {};
-      for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'channels', 'name', 'persona', 'perMinute', 'cooldownSeconds', 'dailyLimit', 'replies', 'wordList']) {
+      for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch', 'channels', 'name', 'persona', 'perMinute', 'cooldownSeconds', 'dailyLimit', 'replies', 'wordList']) {
         if (b[key] !== undefined) pick[key] = b[key];
       }
       res.json({ ok: true, settings: ctx.ai.setSettings(pick) });
