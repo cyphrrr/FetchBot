@@ -174,6 +174,10 @@ ${ok ? `<script>setTimeout(function(){location.href=${JSON.stringify(target)}},1
  *     disconnect()  — Token widerrufen + löschen (async)
  *     refreshMod()  — Mod-Status neu abfragen (async, gibt true/false/null)
  *   bridgeUnavailable — { missingEnv: [...] }, wenn bridge null ist
+ *   clips           — optional (fehlt = Modul aus):
+ *     getState()    — alles fürs Panel-Modul (Einstellung, Kanäle, Rechte, Laufzeit)
+ *     setSettings({enabled, login, channelId, delayMinutes, template}) — nur
+ *                     mitgeschickte Felder; speichern + starten/stoppen; wirft 400
  *   birthdays       — optional (fehlt = Modul aus):
  *     getState()    — alles fürs Panel-Modul (Liste, Mitglieder, Kanäle, Rollen,
  *                     Einstellung, Scheduler-Status) (async)
@@ -459,6 +463,30 @@ export function createAdminServer(ctx) {
       res.json({ ok: true, isMod });
     } catch (err) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // --- API: Clip-Feed ---
+  // Ohne ctx.clips (alte Aufrufer/Tests) gibt es das Modul nicht. Ohne Twitch-App-Werte
+  // liefert getState available:false, das Panel zeigt dann den Einrichtungs-Hinweis.
+  const noClips = (res) => res.status(503).json({ error: 'Clip-Feed ist nicht verfügbar' });
+
+  app.get('/api/clips', (_req, res) => {
+    if (!ctx.clips) return noClips(res);
+    res.json(ctx.clips.getState());
+  });
+
+  app.put('/api/clips', (req, res) => {
+    if (!ctx.clips) return noClips(res);
+    try {
+      const b = req.body ?? {};
+      const pick = {};
+      for (const key of ['enabled', 'login', 'channelId', 'delayMinutes', 'template']) {
+        if (b[key] !== undefined) pick[key] = b[key];
+      }
+      res.json({ ok: true, settings: ctx.clips.setSettings(pick) });
+    } catch (err) {
+      res.status(err.httpStatus || 400).json({ error: err.message });
     }
   });
 

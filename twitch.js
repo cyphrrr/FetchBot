@@ -14,24 +14,25 @@ export function parseHexColor(input, fallback) {
 }
 
 /**
- * Kapselt Token- und Stream-Cache für genau EINEN Twitch-Kanal. getToken() hält den
- * App-Access-Token (Client-Credentials) bis kurz vor Ablauf im Speicher; fetchStream()
- * cacht die Live-Abfrage 60s gegen Rate-Limits bei /live-Spam.
+ * App-Zugriff auf die Twitch-API (Client-Credentials, kein User-Login nötig).
+ * getToken() hält den App-Access-Token bis kurz vor Ablauf im Speicher; helix() ist
+ * der allgemeine Aufruf (für /live und den Clip-Feed); fetchStream() cacht die
+ * Live-Abfrage von `login` 60s gegen Rate-Limits bei /live-Spam.
+ * login ist nur für fetchStream nötig — der Clip-Feed kommt ohne aus.
  */
-export function createTwitchClient({ clientId, clientSecret, login }) {
+export function createTwitchClient({ clientId, clientSecret, login = '', fetchImpl = fetch }) {
   let tokenCache = { token: null, expiresAt: 0 };
+  let tokenPending = null; // laufende Token-Anfrage, damit parallele Aufrufer sie teilen
   let streamCache = { data: undefined, at: 0 };
 
-  async function getToken() {
-    if (tokenCache.token && Date.now() < tokenCache.expiresAt) return tokenCache.token;
-
+  async function requestToken() {
     const body = new URLSearchParams({
       client_id: clientId,
       client_secret: clientSecret,
       grant_type: 'client_credentials',
     });
-    const res = await fetch('https://id.twitch.tv/oauth2/token', { method: 'POST', body });
-    if (!res.ok) throw new Error(`Twitch-Token fehlgeschlagen (HTTP ${res.status})`);
+    const res = await fetchImpl('https://id.twitch.tv/oauth2/token', { method: 'POST', body });
+    if (!res.ok) throw new Error(`Twitch-Token fehlgeschlagen (HTTP ${res.status}) — TWITCH_CLIENT_ID/SECRET prüfen`);
 
     const json = await res.json();
     // 60s Sicherheitsabstand, damit kein Request auf einen gerade abgelaufenen Token trifft.
@@ -39,21 +40,47 @@ export function createTwitchClient({ clientId, clientSecret, login }) {
     return tokenCache.token;
   }
 
+  function getToken() {
+    if (tokenCache.token && Date.now() < tokenCache.expiresAt) return Promise.resolve(tokenCache.token);
+    tokenPending ??= requestToken().finally(() => { tokenPending = null; });
+    return tokenPending;
+  }
+
+  /**
+   * GET auf die Helix-API mit dem App-Token. query: Objekt oder URLSearchParams
+   * (für wiederholte Parameter wie id=…&id=…). Bei 401 wird das Token einmal neu
+   * geholt. Gibt { status, json, rateLimit } zurück und wirft nur bei Netzwerk-
+   * oder Token-Fehlern. rateLimit: { limit, remaining, resetAt (ms) } oder null.
+   */
+  async function helix(path, query) {
+    const qs = query ? new URLSearchParams(query).toString() : '';
+    const url = `https://api.twitch.tv/helix${path}${qs ? '?' + qs : ''}`;
+    const call = async (token) => fetchImpl(url, { headers: { 'Client-Id': clientId, Authorization: `Bearer ${token}` } });
+    let res = await call(await getToken());
+    if (res.status === 401) {
+      tokenCache = { token: null, expiresAt: 0 };
+      res = await call(await getToken());
+    }
+    let json = null;
+    try { json = await res.json(); } catch { /* leer */ }
+    const num = (name) => { const v = Number(res.headers?.get?.(name)); return Number.isFinite(v) ? v : null; };
+    const remaining = num('ratelimit-remaining');
+    const reset = num('ratelimit-reset');
+    const rateLimit = remaining == null ? null : { limit: num('ratelimit-limit'), remaining, resetAt: reset == null ? null : reset * 1000 };
+    return { status: res.status, json, rateLimit };
+  }
+
   async function fetchStream() {
     if (Date.now() - streamCache.at < 60_000) return streamCache.data;
 
-    const token = await getToken();
-    const res = await fetch(`https://api.twitch.tv/helix/streams?user_login=${encodeURIComponent(login)}`, {
-      headers: { 'Client-Id': clientId, Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw new Error(`Twitch-Abfrage fehlgeschlagen (HTTP ${res.status})`);
+    const { status, json } = await helix('/streams', { user_login: login });
+    if (status !== 200) throw new Error(`Twitch-Abfrage fehlgeschlagen (HTTP ${status})`);
 
-    const json = await res.json();
-    streamCache = { data: json.data?.[0], at: Date.now() };
+    streamCache = { data: json?.data?.[0], at: Date.now() };
     return streamCache.data;
   }
 
-  return { getToken, fetchStream };
+  return { getToken, helix, fetchStream };
 }
 
 /**
