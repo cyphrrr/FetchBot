@@ -13,7 +13,7 @@ import { buildChatPrompt, buildBirthdayPrompt, buildLivePrompt } from './ai-prom
 import {
   BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays, STREAM_TOOL, STREAM_TOOL_NAME, streamStatusText,
   COMMAND_TOOL_NAME, buildCommandTool, aiCommandNames,
-  MEMBER_TOOL, MEMBER_TOOL_NAME, memberQuery, addMemberTargets,
+  MEMBER_TOOL, MEMBER_TOOL_NAME, memberQuery, addMemberTargets, PING_TOOL, PING_TOOL_NAME,
 } from './ai-tools.js';
 import { renderTextCommand } from './store.js';
 
@@ -44,8 +44,9 @@ function stripQuotes(s) {
  *             getConfig().liveLookup an ist. streamer = Anzeigename für "ist nicht live".
  * getCommands: () => aktuelle Textbefehle (wie commands.json). Freigegebene (ki !== false,
  *             nicht reserviert) bekommt das Modell als Werkzeug befehl_ausfuehren — aber nur,
- *             wenn reply() auch postCommand mitbekommt. Dazu mitglied_suchen, wenn
- *             getConfig().memberSearch an ist und reply() searchMembers mitbekommt.
+ *             wenn reply() auch postCommand mitbekommt. Dazu mitglied_suchen und
+ *             person_anpingen, wenn getConfig().memberSearch an ist und reply() searchMembers
+ *             mitbekommt.
  * random:     Zufall für die Antwortwahl der Befehle (Tests).
  */
 export function createAi({
@@ -191,6 +192,27 @@ export function createAi({
     };
   }
 
+  /**
+   * Läufer für person_anpingen, frisch pro Antwort: höchstens eine Person, nur aus targets
+   * (Erwähnte + Gefundene), nicht nach einem Befehl. Gepingt wird erst beim Senden, und nur,
+   * wenn die eigene Antwort der KI alle Filter passiert (siehe reply -> pingId).
+   */
+  function pingRunner(targets, commandDone) {
+    let target = null;
+    const run = async (input) => {
+      if (commandDone()) return 'Nicht vorgemerkt: Es wurde schon ein Befehl gepostet, mehr geht nicht.';
+      if (target) return `Nicht vorgemerkt: Pro Nachricht wird höchstens eine Person angepingt, Person ${targets.indexOf(target) + 1} ist schon vorgemerkt.`;
+      const n = Number(input?.ziel);
+      const t = Number.isInteger(n) && n >= 1 ? targets[n - 1] ?? null : null;
+      if (!t) {
+        return `Nicht vorgemerkt: Keine gültige Nummer aus "Erwähnte Personen" oder aus dem Ergebnis von ${MEMBER_TOOL_NAME}. Niemand wird angepingt; frag locker nach, wen die Person meint.`;
+      }
+      target = t;
+      return `Vorgemerkt: Person ${n} wird am Anfang deiner Antwort angepingt. Schreib jetzt deine Antwort an sie, ohne @ und ohne ihren Namen davor.`;
+    };
+    return { run, targetId: () => target?.id ?? null };
+  }
+
   /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
   function chatTools(cfg, { targets = [], postCommand = null, searchMembers = null } = {}) {
     const tools = [];
@@ -208,6 +230,7 @@ export function createAi({
     const memberSearch = Boolean(cfg.memberSearch && searchMembers);
     const commandTool = getCommands && postCommand ? buildCommandTool(getCommands(), { memberSearch }) : null;
     let command = null;
+    let ping = null;
     if (commandTool) {
       // Eigene Kopie: die Suche hängt Personen an, die Liste des Aufrufers bleibt unberührt.
       const list = [...(targets ?? [])];
@@ -217,6 +240,9 @@ export function createAi({
       if (memberSearch) {
         tools.push(MEMBER_TOOL);
         runners[MEMBER_TOOL_NAME] = memberRunner(list, searchMembers);
+        tools.push(PING_TOOL);
+        ping = pingRunner(list, command.executed);
+        runners[PING_TOOL_NAME] = ping.run;
       }
     }
     if (!tools.length) return {};
@@ -227,6 +253,8 @@ export function createAi({
       streamTool: Boolean(runners[STREAM_TOOL_NAME]),
       commandTool: Boolean(runners[COMMAND_TOOL_NAME]),
       memberTool: Boolean(runners[MEMBER_TOOL_NAME]),
+      pingTool: Boolean(runners[PING_TOOL_NAME]),
+      pingTarget: ping ? ping.targetId : () => null,
       runTool: async (name, input) => {
         const run = runners[name];
         if (!run) return null;
@@ -253,6 +281,8 @@ export function createAi({
    * targets/postCommand: für befehl_ausfuehren (siehe commandRunner). Ohne postCommand
    *   (z.B. Panel-Test) gibt es das Werkzeug nicht.
    * searchMembers: für mitglied_suchen (siehe memberRunner); nur mit cfg.memberSearch.
+   * Rückgabe bei 'ok' ggf. mit pingId: diese Person soll beim Senden vor der Antwort
+   *   gepingt werden (person_anpingen). Nur bei 'ok', nie bei Standardantworten.
    */
   async function reply({ userId, authorName, text, repliedBotText = null, history = null, bypassUserLimit = false, targets = [], postCommand = null, searchMembers = null }) {
     const cfg = getConfig();
@@ -285,6 +315,7 @@ export function createAi({
       streamTool: Boolean(tools.streamTool),
       commandTool: Boolean(tools.commandTool),
       memberTool: Boolean(tools.memberTool),
+      pingTool: Boolean(tools.pingTool),
       targets,
     });
     const answer = await ask(prompt, CHAT, tools);
@@ -297,7 +328,9 @@ export function createAi({
     if (checked.failed) {
       return done(checked.failed, canned(checked.failed === 'leak_gefiltert' ? 'theft' : checked.failed === 'hass_in_antwort' ? 'hate' : 'error'));
     }
-    return done('ok', checked.text);
+    const pingId = tools.pingTarget?.() ?? null;
+    if (pingId) log('[ki] ping: 1 Person');
+    return pingId ? { ...done('ok', checked.text), pingId } : done('ok', checked.text);
   }
 
   /**

@@ -63,7 +63,8 @@ export function buildCommandTool(commands, { memberSearch = false } = {}) {
     name: COMMAND_TOOL_NAME,
     description:
       'Führt einen Textbefehl dieses Discord-Servers aus: Der Bot postet dessen festen Text als Antwort auf die ' +
-      'Nachricht; klappt das, ist die Antwort damit fertig. Nur nutzen, wenn die Person erkennbar möchte, dass du so etwas tust. ' +
+      'Nachricht; klappt das, ist die Antwort damit fertig. Nur nutzen, wenn die Person erkennbar genau so einen Befehl möchte. ' +
+      'Nicht nutzen, wenn sie mehr will (z. B. dass du dich vorstellst oder etwas sagst), und nicht als Ersatz fürs Anpingen oder Begrüßen. ' +
       'Höchstens ein Befehl pro Nachricht. Befehle mit "[braucht ein Ziel]" richten sich an eine andere Person: ' +
       'gib dann bei "ziel" ihre Nummer aus der Liste "Erwähnte Personen" an' +
       (memberSearch
@@ -123,6 +124,32 @@ export const MEMBER_TOOL = {
       name: { type: 'string', description: 'Der Name, wie er in der Nachricht steht, ohne @.' },
     },
     required: ['name'],
+    additionalProperties: false,
+  },
+};
+
+// ---------------------------------------------------------------- Person anpingen
+// Die KI schreibt selbst nie ein @. Soll ihre eigene Antwort jemanden erreichen
+// ("ping mal den m0og an und stell dich vor"), nennt sie hier eine Nummer aus der
+// Zielliste; der Code setzt <@id> vor die Antwort und gibt nur diese ID zum Pingen frei.
+// Gleiche Bedingungen wie mitglied_suchen (Befehls-Werkzeug + Panel-Schalter memberSearch).
+export const PING_TOOL_NAME = 'person_anpingen';
+
+export const PING_TOOL = {
+  name: PING_TOOL_NAME,
+  description:
+    'Pingt in deiner eigenen Antwort genau eine Person an: der Bot setzt den Ping vor deinen Text. ' +
+    'Nur nutzen, wenn die Person ausdrücklich möchte, dass du jemanden anpingst, begrüßt, anschreibst oder ihm Bescheid sagst. ' +
+    `Gib die Nummer aus der Liste "Erwähnte Personen" oder aus dem Ergebnis von ${MEMBER_TOOL_NAME} an; ` +
+    'steht die Person nur per Namen in der Nachricht, such sie vorher. Höchstens eine Person pro Nachricht, nicht zusammen mit einem Befehl. ' +
+    'Danach schreibst du deine Antwort ganz normal, ohne @.',
+  strict: true,
+  input_schema: {
+    type: 'object',
+    properties: {
+      ziel: { type: 'integer', description: `Nummer der Person aus "Erwähnte Personen" oder aus dem Ergebnis von ${MEMBER_TOOL_NAME}.` },
+    },
+    required: ['ziel'],
     additionalProperties: false,
   },
 };

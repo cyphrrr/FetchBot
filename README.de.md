@@ -234,7 +234,8 @@ einschaltbar (Standard: alles aus):
   schreibt nichts Eigenes dazu. Details unten.
 - **Ziele auch per Namen suchen** (eigener Schalter, Standard aus, nur zusammen mit den
   Befehlen per Erwähnung) — „@Bot stups mal den m0og an“ klappt dann auch ohne @ vor dem
-  Namen. Details unten.
+  Namen, und „@Bot ping mal den m0og an und stell dich vor“ pingt den m0og in der Antwort
+  an. Details unten.
 
 **Befehle per Erwähnung.** Jeder Textbefehl hat im Panel-Editor zwei zusätzliche Felder:
 
@@ -270,6 +271,15 @@ Person nicht findet. Höchstens eine Suche pro Nachricht. Gesucht wird per Disco
 (mit Limit) plus Mitglieder-Cache, nie die ganze Liste. Ob jemand **online** ist, sieht der
 Bot nicht (kein Presence-Intent) und sagt das auch so. Der Schalter wirkt sofort, ohne
 Neustart.
+
+Mit demselben Schalter darf die KI in ihrer **eigenen Antwort genau eine Person anpingen**
+(Werkzeug `person_anpingen`), aber nur, wenn jemand ausdrücklich darum bittet („ping mal …
+an“, „sag … Bescheid“, „begrüß …“). Sie nennt wieder nur eine Nummer aus „Erwähnte Personen“
+oder aus dem Suchergebnis; der Bot setzt `<@id>` vor die Antwort und gibt nur diese eine ID
+zum Pingen frei. Die KI selbst schreibt weiterhin nie ein @. Gepingt wird nur, wenn ihre
+Antwort alle Filter passiert (keine Pings an Standardantworten), nie die schreibende Person,
+nie zusammen mit einem Befehl. Limits, Cooldown und Tageslimit bremsen Ping-Spam wie jede
+andere Antwort. Log-Zeile: `[ki] ping: 1 Person` (ohne Namen).
 
 Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
 man will (leer = Discord-Name). Kosten deckelt ein Tageslimit, Spam ein Limit pro Person.
