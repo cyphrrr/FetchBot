@@ -1481,6 +1481,7 @@ async function renderAi(page) {
     ['live', 'Formuliert den Satz der Live-Ansage (sonst der feste Text)'],
     ['birthdayLookup', 'Darf bei Erwähnungen eingetragene Geburtstage nachschlagen (nur Tag und Monat, nie Jahr oder Alter)'],
     ['liveLookup', 'Darf bei Erwähnungen nachsehen, ob der Twitch-Kanal gerade live ist (Titel und Spiel; braucht die Twitch-Zugangsdaten)'],
+    ['memberSearch', 'Ziele auch per Namen suchen: „stups mal den m0og an“ klappt ohne @ (nur für Befehle mit Ziel; nur Leute, die den Kanal sehen; bei mehreren Treffern fragt der Bot nach)'],
   ]) {
     const box = el('input', { type: 'checkbox', id: 'ai-' + key, checked: settings[key] });
     switches[key] = box;
@@ -1575,6 +1576,7 @@ async function renderAi(page) {
         body: JSON.stringify({
           mentionReplies: switches.mentionReplies.checked, birthday: switches.birthday.checked, live: switches.live.checked,
           birthdayLookup: switches.birthdayLookup.checked, liveLookup: switches.liveLookup.checked,
+          memberSearch: switches.memberSearch.checked,
           channels: channelIdsInp ? channelIdsInp.value.split('\n') : channelBoxes.filter((b) => b.checked).map((b) => b.dataset.channelId),
           name: nameInp.value, persona: personaInp.value,
           perMinute: Number(perMinute.value), cooldownSeconds: Number(cooldown.value), dailyLimit: Number(daily.value),

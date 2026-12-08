@@ -3,7 +3,7 @@
 //
 // Geburtstage: nur Name, Tag und Monat. Das freiwillig angegebene Jahr verlässt
 // den Server nie (es ist nur für den Alters-Zusatz im Glückwunsch gedacht).
-import { sanitizeName, sanitizeInput, normalize } from './ai-guard.js';
+import { sanitizeName, sanitizeInput, normalize, plain } from './ai-guard.js';
 import { isLeapYear, MONTH_NAMES } from './birthdays.js';
 import { RESERVED_NAMES, kiEnabled, cleanKiHint } from './store.js';
 
@@ -51,7 +51,7 @@ export function aiCommandNames(commands) {
  * freigegeben ist. Wird pro Antwort neu gebaut, ist also nach einem Reload aktuell.
  * Beschreibung und Hinweis stammen aus dem Panel und werden wie die Persona gesäubert.
  */
-export function buildCommandTool(commands) {
+export function buildCommandTool(commands, { memberSearch = false } = {}) {
   const names = aiCommandNames(commands);
   if (!names.length) return null;
   const list = names.map((name) => {
@@ -65,13 +65,22 @@ export function buildCommandTool(commands) {
       'Führt einen Textbefehl dieses Discord-Servers aus: Der Bot postet dessen festen Text als Antwort auf die ' +
       'Nachricht; klappt das, ist die Antwort damit fertig. Nur nutzen, wenn die Person erkennbar möchte, dass du so etwas tust. ' +
       'Höchstens ein Befehl pro Nachricht. Befehle mit "[braucht ein Ziel]" richten sich an eine andere Person: ' +
-      'gib dann bei "ziel" ihre Nummer aus der Liste "Erwähnte Personen" an.\nVerfügbare Befehle:\n' + list.join('\n'),
+      'gib dann bei "ziel" ihre Nummer aus der Liste "Erwähnte Personen" an' +
+      (memberSearch
+        ? `. Nennt die Nachricht die Person nur per Namen (ohne @), such sie vorher mit ${MEMBER_TOOL_NAME}; die Nummern dort setzen die Liste fort.`
+        : '.') +
+      '\nVerfügbare Befehle:\n' + list.join('\n'),
     strict: true,
     input_schema: {
       type: 'object',
       properties: {
         befehl: { type: 'string', enum: names, description: 'Name des Befehls.' },
-        ziel: { type: 'integer', description: 'Nur bei Befehlen mit Ziel: Nummer der Person aus der Liste "Erwähnte Personen".' },
+        ziel: {
+          type: 'integer',
+          description: memberSearch
+            ? `Nur bei Befehlen mit Ziel: Nummer der Person aus der Liste "Erwähnte Personen" oder aus dem Ergebnis von ${MEMBER_TOOL_NAME}.`
+            : 'Nur bei Befehlen mit Ziel: Nummer der Person aus der Liste "Erwähnte Personen".',
+        },
       },
       required: ['befehl'],
       additionalProperties: false,
@@ -90,6 +99,105 @@ export function commandAllowedMentions(targetId) {
   return { parse: [], users: targetId ? [String(targetId)] : [] };
 }
 
+// ---------------------------------------------------------------- Mitglied suchen
+// Ziel per Namen statt per @: "@Bot stups mal den m0og an". Nur zusammen mit dem
+// Befehls-Werkzeug und nur, wenn der Panel-Schalter memberSearch an ist. Die KI sieht
+// nur Nummer + Anzeigename, die IDs bleiben im Code (wie bei "Erwähnte Personen").
+export const MEMBER_TOOL_NAME = 'mitglied_suchen';
+/** Kürzere Suchtexte liefern nichts ("an", "de" träfe die halbe Mitgliederliste). */
+export const MEMBER_SEARCH_MIN = 3;
+export const MEMBER_SEARCH_LIMIT = 5;
+
+export const MEMBER_TOOL = {
+  name: MEMBER_TOOL_NAME,
+  description:
+    'Sucht ein Mitglied dieses Discord-Servers per Namen (Server-Spitzname, Anzeigename oder Benutzername), ' +
+    'damit es Ziel eines Befehls sein kann. Nur nutzen, wenn ein Befehl ein Ziel braucht und die Person ohne @ genannt ist. ' +
+    `Findet nur genaue Namen oder Namensteile (ab ${MEMBER_SEARCH_MIN} Zeichen), keine Tippfehler; nur Leute, die diesen Kanal sehen. ` +
+    `Liefert höchstens ${MEMBER_SEARCH_LIMIT} Kandidaten mit Nummern, die die Liste "Erwähnte Personen" fortsetzen. ` +
+    'Höchstens eine Suche pro Nachricht. Sagt nichts darüber, ob jemand online ist.',
+  strict: true,
+  input_schema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'Der Name, wie er in der Nachricht steht, ohne @.' },
+    },
+    required: ['name'],
+    additionalProperties: false,
+  },
+};
+
+/** Suchtext für die Namenssuche: ohne führendes @, klein, ohne Leetspeak. '' = zu kurz. */
+export function memberQuery(text) {
+  const q = plain(String(text ?? '').trim().replace(/^@+/, '')).trim();
+  return [...q].length >= MEMBER_SEARCH_MIN ? q : '';
+}
+
+/**
+ * Wie gut passt ein Mitglied zum (schon per memberQuery aufbereiteten) Suchtext?
+ * 0 = ein Name exakt, 1 = Namensanfang, 2 = Namensmitte, null = gar nicht.
+ */
+export function memberRank(m, q) {
+  let rank = null;
+  for (const raw of [m?.nick, m?.globalName, m?.username]) {
+    if (typeof raw !== 'string' || !raw) continue;
+    const n = plain(raw);
+    const r = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(q) ? 2 : null;
+    if (r !== null && (rank === null || r < rank)) rank = r;
+  }
+  return rank;
+}
+
+/**
+ * Reine Suchfunktion: Mitgliederliste rein, Kandidaten raus. Ohne Discord testbar.
+ * members: [{ id, name (Anzeigename auf dem Server), nick?, globalName?, username?, bot?, canView }]
+ *   canView = darf den Kanal der Nachricht sehen (ViewChannel, in Threads der Thread).
+ * Ausgeschlossen: ohne Kanalsicht, Bots, der Bot selbst (botId), die schreibende Person (authorId).
+ * Treffer: exakt oder Teil eines der drei Namen, ohne Groß-/Kleinschreibung, ohne Leetspeak
+ * und ohne Unschärfe ("moog" findet "m0og" nicht). Exakte Treffer zuerst, dann Namensanfang,
+ * dann Namensmitte, darin alphabetisch. Genau ein exakter Treffer -> nur dieser.
+ * Rückgabe [{ id, name }], höchstens limit.
+ */
+export function findMembers(members, query, { authorId = null, botId = null, limit = MEMBER_SEARCH_LIMIT } = {}) {
+  const q = memberQuery(query);
+  if (!q) return [];
+  const seen = new Set();
+  const hits = [];
+  for (const m of members ?? []) {
+    const id = String(m?.id ?? '');
+    if (!id || seen.has(id) || !m.canView || m.bot || id === String(botId) || id === String(authorId)) continue;
+    const rank = memberRank(m, q);
+    if (rank === null) continue;
+    seen.add(id);
+    hits.push({ id, name: String(m.name || m.nick || m.globalName || m.username), rank });
+  }
+  hits.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name, 'de') || a.id.localeCompare(b.id));
+  const exact = hits.filter((h) => h.rank === 0);
+  const out = exact.length === 1 ? exact : hits;
+  return out.slice(0, limit).map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * Hängt gefundene Kandidaten an die Zielliste an (targets wird verändert, damit
+ * befehl_ausfuehren die neuen Nummern kennt) und liefert den Text fürs Modell.
+ * Schon per @ Erwähnte werden nicht doppelt aufgenommen, sondern mit ihrer alten
+ * Nummer gezeigt. found = null heißt: Suche ist gescheitert.
+ */
+export function addMemberTargets(targets, found) {
+  if (found === null) return 'Suche gerade nicht möglich. Frag locker nach, wen die Person meint, und bitte sie, die Person mit @ zu erwähnen.';
+  if (!found.length) return 'Niemand gefunden. Niemand hier im Kanal passt zu diesem Namen.';
+  const lines = [];
+  for (const f of found) {
+    let i = targets.findIndex((t) => String(t.id) === String(f.id));
+    if (i === -1) i = targets.push({ id: f.id, name: f.name }) - 1;
+    lines.push(`${i + 1}. ${sanitizeName(targets[i].name, 40)}`);
+  }
+  const head = found.length === 1
+    ? 'Gefunden (eine Person, mögliches Ziel für Befehle):'
+    : `Gefunden (${found.length} Personen, nicht eindeutig; frag nach, wen die Person meint):`;
+  return `${head}\n${lines.join('\n')}`;
+}
+
 // ---------------------------------------------------------------- Stream-Status
 export const STREAM_TOOL_NAME = 'stream_status';
 
@@ -98,7 +206,8 @@ export const STREAM_TOOL = {
   name: STREAM_TOOL_NAME,
   description:
     'Prüft, ob der Twitch-Kanal dieses Servers gerade live ist, und liefert dann Titel und Spiel des Streams. ' +
-    'Nutze es, wenn jemand fragt, ob gestreamt wird, was gerade läuft oder ob der Streamer online ist.',
+    'Nur für diesen einen Twitch-Kanal: nutze es, wenn jemand fragt, ob gestreamt wird, was im Stream läuft oder ob der Streamer live ist. ' +
+    'Nie für die Frage, ob ein Mitglied des Servers da, online oder erreichbar ist; das zeigt es nicht.',
   strict: true,
   input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
 };

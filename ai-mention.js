@@ -1,5 +1,6 @@
 // Wann ist eine Discord-Nachricht an den Bot gerichtet, und was steht drin?
 // Reine Funktionen auf dem message-Objekt von discord.js — ohne Client testbar.
+import { findMembers, memberQuery, memberRank } from './ai-tools.js';
 
 /**
  * Wie wurde der Bot angesprochen?
@@ -65,4 +66,48 @@ export function mentionTargets(message, botUserId) {
     out.push({ id, name: m.members?.get(id)?.displayName ?? user.globalName ?? user.username ?? 'jemand' });
   }
   return out;
+}
+
+/** ChannelType.PrivateThread aus discord.js (hier als Zahl, damit das Modul ohne discord.js testbar bleibt). */
+const PRIVATE_THREAD = 12;
+/** So viele Treffer holt die Discord-Suche (Namensanfang); gefiltert wird danach. */
+const DISCORD_SEARCH_LIMIT = 25;
+
+/**
+ * Mitglieder-Kandidaten für mitglied_suchen: Discord-Suche (Namensanfang, mit Limit)
+ * plus der Mitglieder-Cache für Treffer in der Namensmitte — nie die ganze Liste laden.
+ * Wer den Kanal der Nachricht nicht sehen kann, fällt raus (in Threads gilt der Thread;
+ * private Threads nur für Mitglieder des Threads). Die Auswahl macht findMembers.
+ * Rückgabe [{ id, name }]. Wirft, wenn die Discord-Suche scheitert.
+ */
+export async function searchMemberTargets(message, query, botUserId) {
+  const q = memberQuery(query);
+  const guild = message?.guild;
+  if (!q || !guild) return [];
+  const channel = message.channel;
+  const byId = new Map();
+  const found = await guild.members.search({ query: q, limit: DISCORD_SEARCH_LIMIT });
+  for (const m of found?.values?.() ?? []) byId.set(m.id, m);
+  for (const m of guild.members.cache?.values?.() ?? []) if (!byId.has(m.id)) byId.set(m.id, m);
+
+  // Erst nach Namen filtern, dann die Kanalsicht prüfen (der Cache kann groß sein).
+  const list = [...byId.values()]
+    .map((m) => ({
+      member: m,
+      id: m.id,
+      name: m.displayName ?? m.nickname ?? m.user?.globalName ?? m.user?.username,
+      nick: m.nickname ?? null,
+      globalName: m.user?.globalName ?? null,
+      username: m.user?.username ?? null,
+      bot: Boolean(m.user?.bot),
+    }))
+    .filter((e) => memberRank(e, q) !== null);
+  if (!list.length) return [];
+
+  const threadMembers = channel?.type === PRIVATE_THREAD ? new Set((await channel.members.fetch()).keys()) : null;
+  for (const e of list) {
+    if (threadMembers && !threadMembers.has(e.id)) { e.canView = false; continue; }
+    try { e.canView = Boolean(channel?.permissionsFor?.(e.member)?.has('ViewChannel')); } catch { e.canView = false; }
+  }
+  return findMembers(list, q, { authorId: message.author?.id, botId: botUserId });
 }

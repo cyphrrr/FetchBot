@@ -232,6 +232,9 @@ einschaltbar (Standard: alles aus):
   Runde!“ führt einen Textbefehl wie `/eierlikoer` genauso aus wie der Slash-Befehl (gleiche
   Zufallsantwort), als Antwort auf die Nachricht. Dieser Post *ist* die Antwort; die KI
   schreibt nichts Eigenes dazu. Details unten.
+- **Ziele auch per Namen suchen** (eigener Schalter, Standard aus, nur zusammen mit den
+  Befehlen per Erwähnung) — „@Bot stups mal den m0og an“ klappt dann auch ohne @ vor dem
+  Namen. Details unten.
 
 **Befehle per Erwähnung.** Jeder Textbefehl hat im Panel-Editor zwei zusätzliche Felder:
 
@@ -252,6 +255,21 @@ gemeint ist. **Höchstens ein Befehl pro Nachricht.** Der Befehlstext ist fester
 ausgeführt wird, antwortet die KI selbst (z. B. mit der Rückfrage, wer gemeint ist); dieser
 Text läuft wie immer durch alle Filter. Limits, Cooldown, Tageslimit und Kanal-Freigabe gelten
 unverändert. Log-Zeile: `[ki] befehl: eierlikoer` (ohne Nachrichteninhalt).
+
+**Ziele per Namen.** Mit dem Schalter **„Ziele auch per Namen suchen“** bekommt die KI ein
+zweites Werkzeug, `mitglied_suchen`: Steht das Ziel nur als Name in der Nachricht, schlägt
+sie ihn erst in der Mitgliederliste nach. Gesucht wird in Server-Spitzname, Anzeigename und
+Benutzername, ohne Groß-/Kleinschreibung, nur exakt oder als Namensteil (ab 3 Zeichen) —
+keine Tippfehler-Suche, „moog“ findet „m0og“ also nicht. Infrage kommen nur Mitglieder, die
+den Kanal der Nachricht sehen können (im Thread der Thread), nie Bots, nie die schreibende
+Person. Höchstens 5 Kandidaten, exakte Treffer zuerst; ist genau einer exakt, nur dieser.
+Die KI sieht wieder nur eine nummerierte Liste von Anzeigenamen (die Nummern setzen
+„Erwähnte Personen“ fort), die ID setzt der Bot ein. Bei genau einem Treffer führt sie den
+Befehl aus, bei mehreren fragt sie nach (Namen ohne @), bei keinem sagt sie, dass sie die
+Person nicht findet. Höchstens eine Suche pro Nachricht. Gesucht wird per Discord-Suche
+(mit Limit) plus Mitglieder-Cache, nie die ganze Liste. Ob jemand **online** ist, sieht der
+Bot nicht (kein Presence-Intent) und sagt das auch so. Der Schalter wirkt sofort, ohne
+Neustart.
 
 Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
 man will (leer = Discord-Name). Kosten deckelt ein Tageslimit, Spam ein Limit pro Person.
