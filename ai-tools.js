@@ -63,7 +63,8 @@ export function buildCommandTool(commands, { memberSearch = false } = {}) {
     name: COMMAND_TOOL_NAME,
     description:
       'Führt einen Textbefehl dieses Discord-Servers aus: Der Bot postet dessen festen Text als Antwort auf die ' +
-      'Nachricht; klappt das, ist die Antwort damit fertig. Nur nutzen, wenn die Person erkennbar möchte, dass du so etwas tust. ' +
+      'Nachricht; klappt das, ist die Antwort damit fertig. Nur nutzen, wenn die Person erkennbar genau so einen Befehl möchte. ' +
+      'Nicht nutzen, wenn sie mehr will (z. B. dass du dich vorstellst oder etwas sagst), und nicht als Ersatz fürs Anpingen oder Begrüßen. ' +
       'Höchstens ein Befehl pro Nachricht. Befehle mit "[braucht ein Ziel]" richten sich an eine andere Person: ' +
       'gib dann bei "ziel" ihre Nummer aus der Liste "Erwähnte Personen" an' +
       (memberSearch

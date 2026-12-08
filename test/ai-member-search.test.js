@@ -311,3 +311,13 @@ test('Stream-Werkzeug nur für den Twitch-Kanal, Online-Status von Mitgliedern u
   assert.match(off.system, /bitte sie, die Person mit @ zu erwähnen/);
   assert.doesNotMatch(off.system, /PERSON SUCHEN/);
 });
+
+test('Befehl nur, wenn er passt: kein Ersatz fürs Anpingen, nicht bei Bitten mit mehr als dem Befehl', () => {
+  const p = buildChatPrompt({ name: 'Napoli', authorName: 'Jule', text: 'Ping mal den m0og an und stell dich vor', commandTool: true, memberTool: true, targets: [] });
+  assert.match(p.system, /"Ping mal X an"[^\n]*sind keine Befehle, auch kein Anstupsen/);
+  assert.match(p.system, /Anpingen kannst du selbst niemanden/);
+  assert.match(p.system, /Will die Person mehr als nur den Befehl[^\n]*führst du keinen Befehl aus/);
+  const tool = buildCommandTool(COMMANDS, { memberSearch: true });
+  assert.match(tool.description, /nicht als Ersatz fürs Anpingen/);
+  assert.match(tool.description, /Nicht nutzen, wenn sie mehr will/);
+});

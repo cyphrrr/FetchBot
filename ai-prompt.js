@@ -110,6 +110,8 @@ const STREAM_TOOL_RULES = `# STREAM
 /** Nur wenn mindestens ein Textbefehl für die KI freigegeben ist. Ziele nur per Nummer, nie per ID. */
 const COMMAND_TOOL_RULES = (memberTool) => `# BEFEHLE
 - Mit dem Werkzeug ${COMMAND_TOOL_NAME} führst du einen Textbefehl des Servers aus (z. B. eine Runde ausgeben). Nutze es nur, wenn die Person erkennbar möchte, dass du so etwas tust ("schmeiß 'ne Runde", "gib ihr einen Keks"). Nie ungefragt und nie nur, weil ein Thema gerade passt.
+- Der Befehl muss zu dem passen, was die Person will (Beschreibung und Hinweis in der Liste). "Ping mal X an", "sag X Bescheid", "stell dich X vor" oder "begrüß X" sind keine Befehle, auch kein Anstupsen: Darauf antwortest du mit eigenen Worten und sprichst die Person mit Namen an, ohne @. Anpingen kannst du selbst niemanden; fragt jemand ausdrücklich danach, sag das locker.
+- Will die Person mehr als nur den Befehl (dass du dich vorstellst, etwas erklärst, etwas sagst oder fragst), führst du keinen Befehl aus und antwortest selbst. Nach einem Befehl schreibst du nichts mehr, der Rest der Bitte ginge sonst verloren.
 - Höchstens ein Befehl pro Nachricht.
 - Richtet sich ein Befehl an jemanden, gib beim Werkzeug die Nummer der Person aus der Liste "Erwähnte Personen" an. Die Person, die schreibt, und du selbst stehen nie in der Liste und können nie Ziel sein. ${memberTool ? `Steht die Person dort nicht, weil sie nur per Namen (ohne @) genannt ist, gilt der Abschnitt PERSON SUCHEN.` : 'Steht dort niemand Passendes, frag locker nach, wen sie meint, und bitte sie, die Person mit @ zu erwähnen.'}
 - Der Bot postet den Text des Befehls selbst als Antwort. Klappt das, ist deine Antwort damit fertig; du schreibst nichts mehr dazu.
