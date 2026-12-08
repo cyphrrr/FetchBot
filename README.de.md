@@ -33,6 +33,7 @@ Ein kleiner Discord-Bot mit Browser-Admin-Panel:
 | Geburtstagskalender (`/geburtstag`) | `DISCORD_GUILD_ID` + ein Kanal (Panel oder `BIRTHDAY_CHANNEL_ID`) + `TZ` |
 | Twitch-`/live`-Befehl | dazu `TWITCH_CLIENT_ID/SECRET/LOGIN` |
 | Twitch-Live-Post (`/notify`) | dazu `DISCORD_CHANNEL_ID` + externer Poller (z.B. n8n) |
+| Clip-Feed (neue Twitch-Clips) | `TWITCH_CLIENT_ID/SECRET` + Panel (kein Twitch-Login, keine Scopes) |
 | Chat-Brücke Twitch ↔ Discord | `/live`-Werte + `TWITCH_REDIRECT_URI` + Panel + **Message Content Intent** + Twitch-Bot-Account |
 | KI-Stimme (Erwähnungen, Geburtstage, Live-Satz) | `ANTHROPIC_API_KEY` + Panel (pro Funktion einschalten) |
 
@@ -89,7 +90,7 @@ Alles über Umgebungsvariablen — die kommentierte Liste steht in
 | `ADMIN_TRUST_PROXY` | Nur hinter Reverse Proxy auf `1` setzen. |
 | `DISCORD_CHANNEL_ID` | Ziel-Channel des Live-Posts (nur für `/notify`). |
 | `MENTION_ROLE_ID` | Start-Default der Live-Mention (leer / `everyone` / Rollen-ID). |
-| `TWITCH_CLIENT_ID/SECRET/LOGIN` | Für `/live` und die Chat-Brücke; alle drei oder keiner. |
+| `TWITCH_CLIENT_ID/SECRET/LOGIN` | Für `/live` und die Chat-Brücke alle drei; der Clip-Feed braucht nur ID + Secret. |
 | `TWITCH_REDIRECT_URI` | Schaltet die Chat-Brücke frei (OAuth-Rücksprung des Panels, z.B. `https://bot.example.de/twitch/callback`). |
 | `NOTIFY_TOKEN` | Gesetzt = `/notify` verlangt Header `X-Notify-Token`. |
 | `BIRTHDAY_CHANNEL_ID` | Kanal für Geburtstagsgrüße, solange im Panel keiner gewählt ist. |
@@ -311,6 +312,60 @@ an `0.0.0.0`, steht in den compose-Kommentaren.
 Antworten: `200` gesendet · `400` Pflichtfeld fehlt · `503` Bot nicht bereit / kein Kanal
 konfiguriert · `500` Discord-Fehler.
 
+## Optional: Clip-Feed (neue Twitch-Clips in Discord)
+
+Postet jeden neuen Clip eines Twitch-Kanals automatisch in einen Discord-Kanal. Alles wird
+im Panel unter **Clips** eingestellt und greift sofort, ohne Neustart.
+
+### Einrichtung
+
+1. In der `.env` `TWITCH_CLIENT_ID` und `TWITCH_CLIENT_SECRET` setzen. Das ist dieselbe
+   Twitch-App wie für `/live` (Twitch-Konsole → Anwendungen). `TWITCH_LOGIN` und
+   `TWITCH_REDIRECT_URI` sind für den Clip-Feed **nicht** nötig. Container neu starten.
+2. Panel → **Clips**: Twitch-Kanal und Discord-Kanal eintragen, „Clip-Feed aktiv" anhaken,
+   speichern.
+3. Dem Bot im Discord-Kanal diese Rechte geben: **Kanal ansehen**, **Nachrichten senden**,
+   **Links einbetten**. Das Panel warnt, wenn eins fehlt.
+
+**Twitch-Berechtigungen:** keine. Der Bot liest Clips mit einem App-Token
+(Client-Credentials) über `GET /helix/clips`; dafür verlangt Twitch keinen Scope und
+keinen Login. Es muss kein Twitch-Konto verbunden werden.
+
+### Einstellungen
+
+| Feld | Bedeutung |
+| --- | --- |
+| Clip-Feed aktiv | An/aus. |
+| Twitch-Kanal | Login-Name aus `twitch.tv/…` (ein eingefügter Link geht auch). Vorbelegt mit `TWITCH_LOGIN`. |
+| Discord-Kanal | Wohin gepostet wird (Auswahl wie bei der Chat-Brücke). |
+| Verzögerung in Minuten | `0` = sofort (Standard). Bei mehr als 0 postet der Bot erst, wenn der Clip so alt ist, und prüft vorher, ob es ihn noch gibt. Gelöschte Clips werden verworfen. Höchstens 1440. |
+| Nachricht | Vorlage mit `{titel}`, `{ersteller}`, `{url}`; `{url}` ist Pflicht. Standard: `🎬 Neuer Clip von **{ersteller}**: {titel}` und darunter `{url}`. Discord zeigt den Link als Clip-Vorschau an. |
+
+### Verhalten
+
+- **Abruf etwa alle 60 Sekunden.** Twitch hat kein Ereignis für neue Clips (EventSub kennt
+  keinen Clip-Typ), deshalb fragt der Bot regelmäßig nach. Pro Abruf kostet das 1 Punkt
+  des Twitch-Rate-Limits (dazu selten einer für Blättern, die Existenz-Prüfung und die
+  stündliche Kanalprüfung), also rund 1–2 Punkte pro Minute. Auch viele Instanzen mit
+  derselben Twitch-App bleiben damit weit unter dem Limit. Wird es trotzdem knapp, wartet
+  der Bot bis zum Reset, den Twitch meldet.
+- **Jeder Clip nur einmal.** Gepostete und wartende Clips stehen in `data/clip-feed.json`;
+  ein Neustart postet nichts doppelt und verliert keine wartenden Clips. Clips, die
+  während einer Offline-Zeit entstanden sind, werden nachgeholt (höchstens die letzten
+  7 Tage, maximal 10 Posts pro Minute).
+- **Erstaktivierung:** Beim Einschalten werden keine alten Clips nachgepostet, nur Clips ab
+  diesem Moment. Das gilt auch beim erneuten Einschalten nach einer Pause und beim Wechsel
+  des Twitch-Kanals.
+- **Keine Pings:** Erwähnungen im Clip-Titel oder in der Vorlage (`@everyone`, Rollen)
+  pingen nie.
+- **Fehler** legen den Bot nicht lahm. Twitch nicht erreichbar → neuer Versuch mit
+  wachsendem Abstand (bis 5 Minuten). Kanal nicht gefunden (umbenannt, gesperrt,
+  gelöscht) → Meldung im Panel. Discord-Rechte fehlen → der Clip bleibt wartend und wird
+  weiter versucht, nach 24 Stunden verworfen. Der letzte Fehler steht im Panel unter
+  **Clips → Laufzeit** und im **Status**.
+- Ein Clip gilt erst nach erfolgreichem Senden als gepostet. Nur wenn der Prozess genau
+  zwischen Senden und Speichern abstürzt, kann ein Clip doppelt erscheinen.
+
 ## Optional: Chat-Brücke Twitch ↔ Discord
 
 Verbindet den Twitch-Chat von `TWITCH_LOGIN` mit **einem** Discord-Kanal, in beide
@@ -391,6 +446,8 @@ npm install && npm test
 
 Testet die Text-Umwandlung der Brücke, den Twitch-Login und den kompletten Brücken-Ablauf
 gegen ein simuliertes Twitch und Discord (ohne Netzwerk) sowie die Brücken-API des Panels.
+`test/clip-feed.test.js` prüft den Clip-Feed mit gefälschter Uhr: Deduplizierung (auch über
+Neustarts), Verzögerung samt gelöschter Clips, Erstaktivierung und Fehlerfälle.
 
 `test/startup.test.js` ist ein Starttest: Er startet `node index.js` als echten Prozess
 mit Fake-Zugangsdaten und einem temporären Datenverzeichnis und wartet auf

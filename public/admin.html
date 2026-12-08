@@ -221,6 +221,7 @@ const MODULES = [
   { id: 'ansage', title: 'Live-Ansage', icon: '📣', render: renderAnnounce },
   { id: 'rollen', title: 'Rollenverteilung', icon: '🎭', render: renderDistributors },
   { id: 'bruecke', title: 'Chat-Brücke', icon: '🌉', render: renderBridge },
+  { id: 'clips', title: 'Clips', icon: '🎬', render: renderClips },
   { id: 'geburtstage', title: 'Geburtstage', icon: '🎂', render: renderBirthdays },
   { id: 'ki', title: 'KI-Stimme', icon: '✨', render: renderAi },
   { id: 'status', title: 'Status', icon: '📡', render: renderStatus },
@@ -1055,6 +1056,131 @@ async function renderBridge(page) {
 }
 
 // ============================================================
+// Modul: Clips
+// Karte 1: Einstellungen (an/aus, Twitch-Kanal, Discord-Kanal, Verzögerung, Vorlage
+// mit Vorschau). Karte 2: Laufzeit, frischt sich alle 5s auf.
+// ============================================================
+const CLIP_STATE_TEXT = { aus: 'aus', wartet: 'wartet auf Discord', 'läuft': 'läuft', fehler: 'Fehler' };
+const CLIP_SAMPLE = { titel: 'Der Sprung über die Lava', ersteller: 'kaffeejunkie', url: 'https://clips.twitch.tv/BeispielClip' };
+
+const fmtTime = (ms) => (ms ? new Date(ms).toLocaleString('de-DE') : '—');
+function fmtIn(ms) {
+  if (!ms) return '—';
+  const sec = Math.round((ms - Date.now()) / 1000);
+  if (sec <= 0) return 'gleich';
+  return sec < 90 ? `in ${sec} s` : `in ${Math.round(sec / 60)} min`;
+}
+
+async function renderClips(page) {
+  const data = await api('/api/clips');
+
+  if (!data.available) {
+    page.append(blockCard(
+      cardTitle('Clip-Feed ist noch nicht eingerichtet'),
+      note('Es fehlen Werte in der .env: ' + (data.missingEnv?.join(', ') || '—') + '. Dieselbe Twitch-App wie für /live genügt, ein Twitch-Login ist nicht nötig. Danach den Container neu starten. Details in der README, Abschnitt „Clip-Feed".'),
+    ));
+    return;
+  }
+
+  const { settings, defaults, limits, channels, missingPermissions } = data;
+
+  // --- Karte 1: Einstellungen ---
+  const cfg = blockCard(cardTitle('Einstellungen'));
+  const enabled = el('input', { type: 'checkbox', id: 'clEnabled', checked: settings.enabled });
+  cfg.append(el('div', { className: 'check', style: 'margin-top:0' }, enabled,
+    el('label', { htmlFor: 'clEnabled', style: 'margin:0; color:var(--text)' }, 'Clip-Feed aktiv')));
+
+  const loginInp = rvInput(settings.login || (settings.enabled ? '' : defaults.login), 'Login-Name, z.B. meinkanal');
+  cfg.append(el('label', {}, 'Twitch-Kanal'), loginInp);
+  cfg.append(note('Der Login-Name aus der Kanal-Adresse twitch.tv/…. Ein eingefügter Link geht auch.'));
+
+  const chPicker = rvChannelPicker(channels, settings.channelId);
+  cfg.append(el('label', {}, 'Discord-Kanal'), chPicker.el);
+  if (settings.channelId && missingPermissions?.length) {
+    cfg.append(note('⚠️ Dem Bot fehlen in diesem Kanal Rechte: ' + missingPermissions.join(', '), 'var(--warn)'));
+  }
+
+  const delay = el('input', { type: 'number', min: 0, max: limits.delayMax, step: 1, value: settings.delayMinutes });
+  cfg.append(el('label', {}, 'Verzögerung in Minuten'), delay);
+  cfg.append(note('0 = sofort posten. Bei mehr als 0 wartet der Bot so lange nach dem Erstellen des Clips und prüft vorher, ob es ihn noch gibt — gelöschte Clips werden nicht gepostet. Höchstens ' + limits.delayMax + ' (24 Stunden).'));
+
+  const tpl = rvTextarea(settings.template, defaults.template);
+  tpl.rows = 3;
+  cfg.append(counterLabel('Nachricht', tpl, limits.templateMax), tpl);
+  cfg.append(note('Platzhalter: {titel}, {ersteller}, {url}. {url} ist Pflicht — Discord zeigt den Clip dann mit Vorschaubild an. Erwähnungen (@everyone, Rollen) pingen hier nie.'));
+  const resetTpl = el('button', { className: 'btn', textContent: 'Standardtext einsetzen', style: 'margin-top:8px' });
+  resetTpl.onclick = () => { tpl.value = defaults.template; tpl.dispatchEvent(new Event('input')); };
+  cfg.append(resetTpl);
+
+  const previewLabel = el('div', { className: 'section-label', style: 'margin-top:14px' }, 'Vorschau');
+  const preview = el('div', { className: 'embed-preview' });
+  const updPreview = () => {
+    const text = (tpl.value.trim() || defaults.template).replace(/\{(titel|ersteller|url)\}/g, (_, k) => CLIP_SAMPLE[k]);
+    preview.innerHTML = rvMarkdown(text); // rvMarkdown escaped zuerst
+  };
+  tpl.addEventListener('input', updPreview);
+  updPreview();
+  cfg.append(previewLabel, preview);
+
+  cfg.append(note(`Neue Clips werden etwa alle ${limits.pollSeconds} Sekunden abgefragt. Beim Einschalten (und beim Wechsel des Twitch-Kanals) werden keine älteren Clips nachgepostet — nur Clips ab diesem Moment.`));
+
+  const save = el('button', { className: 'btn primary', textContent: 'Speichern', style: 'margin-top:14px' });
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await api('/api/clips', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: enabled.checked,
+          login: loginInp.value,
+          channelId: chPicker.get(),
+          delayMinutes: delay.value === '' ? 0 : Number(delay.value),
+          template: tpl.value,
+        }),
+      });
+      toast('Clip-Feed gespeichert');
+      await route();
+    } catch (err) { toast(err.message, 'err'); save.disabled = false; }
+  };
+  cfg.append(save);
+  page.append(cfg);
+
+  // --- Karte 2: Laufzeit ---
+  const run = blockCard(cardTitle('Laufzeit'));
+  const runBody = el('div');
+  run.append(runBody);
+  const fillRuntime = (rt) => {
+    const dot = el('span', { className: 'dot' + (rt?.state === 'läuft' ? ' on' : '') });
+    dot.style.display = 'inline-block';
+    dot.style.marginRight = '8px';
+    const dl = el('dl');
+    const last = rt?.stats?.lastPosted;
+    const rows = [
+      ['Twitch-Kanal', rt?.login ? `${rt.broadcasterName ?? rt.login} (twitch.tv/${rt.login})` : '—'],
+      ['Clips ab', fmtTime(rt?.since)],
+      ['Letzter Abruf', fmtTime(rt?.lastPollAt)],
+      ['Nächster Abruf', rt?.state === 'aus' ? '—' : fmtIn(rt?.nextPollAt)],
+      ['Wartend', rt?.pending ? `${rt.pending} (nächster fällig ${fmtIn(rt.nextDueAt)})` : '0'],
+      ['Gepostet', String(rt?.stats?.posted ?? 0)],
+      ['Verworfen', String(rt?.stats?.discarded ?? 0)],
+      ['Zuletzt gepostet', last ? `${last.title || 'Ohne Titel'} (${fmtTime(last.at)})` : '—'],
+    ];
+    for (const [k, v] of rows) dl.append(el('dt', {}, k), el('dd', {}, v));
+    runBody.replaceChildren(el('div', { style: 'margin-bottom:10px' }, dot, CLIP_STATE_TEXT[rt?.state] ?? rt?.state ?? '—'), dl);
+    if (rt?.error) {
+      runBody.append(note(`Letzter Fehler (seit ${fmtTime(rt.errorSince)}): ${rt.error}`, 'var(--danger)'));
+    }
+  };
+  fillRuntime(data.runtime);
+  page.append(run);
+
+  const timer = setInterval(async () => {
+    if (!document.body.contains(run)) { clearInterval(timer); return; }
+    try { fillRuntime((await api('/api/clips')).runtime); } catch { /* nächster Versuch */ }
+  }, 5000);
+}
+
+// ============================================================
 // Modul: Geburtstage
 // Karte 1: wohin/wann/wie gratuliert wird. Karte 2: Eintrag anlegen/ändern.
 // Darunter die Liste, sortiert nach dem nächsten Geburtstag.
@@ -1511,6 +1637,10 @@ async function renderStatus(page) {
     ['Chat-Brücke', !s.bridge?.available
       ? 'nicht konfiguriert'
       : `${s.bridge.enabled ? 'an' : 'aus'} · ${s.bridge.connection} · Twitch-Konto: ${s.bridge.account ?? '—'}`],
+    ['Clip-Feed', !s.clips?.available
+      ? 'nicht konfiguriert'
+      : !s.clips.enabled ? 'aus'
+        : `${CLIP_STATE_TEXT[s.clips.state] ?? s.clips.state} · twitch.tv/${s.clips.login} · ${s.clips.posted} gepostet · ${s.clips.pending} wartend${s.clips.error ? ' — ' + s.clips.error : ''}`],
     ['Geburtstage', s.birthday
       ? `${s.birthday.count} eingetragen · Kanal: ${s.birthday.channelId ?? 'aus'} · zuletzt: ${s.birthday.lastRun ?? '—'}`
       : '—'],

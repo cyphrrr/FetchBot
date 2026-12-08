@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { loadCommands, saveCommands, safeEqual, TARGET_OPTION, RESERVED_NAMES, renderTextCommand } from './store.js';
 import {
   loadSettings, saveSettings, normalizeMention, normalizeDistributor, normalizeChatBridge,
+  parseTwitchLogin, parseClipDelay, parseClipTemplate, CLIP_DEFAULT_TEMPLATE, CLIP_TEMPLATE_MAX, CLIP_DELAY_MAX,
   BIRTHDAY_PLACEHOLDER, BIRTHDAY_MESSAGE_MAX, BIRTHDAY_MESSAGES_MAX, BIRTHDAY_GIFS_MAX,
   parseBirthdayMessages, parseBirthdayGifs, pickRandom, normalizeAiSettings, AI_LIMITS,
 } from './settings.js';
@@ -28,6 +29,9 @@ import { createTwitchClient, buildLiveEmbed, parseHexColor } from './twitch.js';
 import { createAdminServer } from './admin.js';
 import { createTwitchAuth } from './twitch-auth.js';
 import { createChatBridge } from './chat-bridge.js';
+import {
+  createClipFeed, createClipApi, loadClipState, saveClipState, CLIP_PERMISSIONS, POLL_MS as CLIP_POLL_MS,
+} from './clip-feed.js';
 
 // --- Konfiguration (alles über Env, nichts hardcodiert) ---
 const {
@@ -219,8 +223,9 @@ function httpError(status, message) {
 
 const startedAt = Date.now();
 
-// Twitch-Client nur, wenn /live aktiv ist (alle drei TWITCH_*-Werte da). Sonst null.
-const twitchClient = liveEnabled
+// Twitch-App-Client (App-Token), sobald Client-ID + Secret da sind: für /live (braucht
+// zusätzlich TWITCH_LOGIN) und den Clip-Feed. Sonst null.
+const twitchClient = TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET
   ? createTwitchClient({ clientId: TWITCH_CLIENT_ID, clientSecret: TWITCH_CLIENT_SECRET, login: TWITCH_LOGIN })
   : null;
 
@@ -465,6 +470,105 @@ function getBridgeState() {
 if (bridge) {
   client.on('messageCreate', (message) => bridge.handleDiscordMessage(message));
   client.on('messageDelete', (message) => bridge.handleDiscordDelete(message));
+}
+
+// --- Clip-Feed: neue Twitch-Clips in einen Discord-Kanal ---
+
+// Verfügbar mit Client-ID + Secret (App-Token, kein Twitch-Login nötig). Ob er läuft,
+// entscheidet das Panel (an/aus, Kanal). Der Zustand (gepostete/wartende Clips) liegt
+// in einer eigenen Datei, weil er sich bei jedem Abruf ändert.
+const clipMissingEnv = Object.entries({ TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET })
+  .filter(([, v]) => !v).map(([k]) => k);
+const CLIP_STATE_FILE = process.env.CLIP_STATE_FILE || join(dirname(COMMANDS_FILE), 'clip-feed.json');
+
+/** Fehlende Rechte des Bots in einem Kanal (deutsche Namen). null = Kanal nicht gefunden. */
+function missingClipPermissions(channelId) {
+  if (!channelId || !client.isReady()) return null;
+  const channel = client.channels.cache.get(channelId);
+  const perms = channel?.permissionsFor?.(client.user);
+  if (!perms) return null;
+  return CLIP_PERMISSIONS.filter(([flag]) => !perms.has(flag)).map(([, label]) => label);
+}
+
+/** Postet einen Clip. Wirft mit verständlicher Meldung (landet im Panel-Status). */
+async function postClip(channelId, text) {
+  const channel = await client.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased?.()) throw new Error(`Kanal ${channelId} nicht gefunden oder kein Textkanal`);
+  const missing = missingClipPermissions(channelId);
+  if (missing?.length) throw new Error(`Dem Bot fehlen im Kanal #${channel.name} Rechte: ${missing.join(', ')}`);
+  // Keine Pings: ein Clip-Titel wie "@everyone" soll niemanden erwähnen.
+  await channel.send({ content: text, allowedMentions: { parse: [] } });
+}
+
+const clipFeed = twitchClient
+  ? createClipFeed({
+    api: createClipApi(twitchClient.helix),
+    getSettings: () => settings.clipFeed,
+    isReady: () => client.isReady(),
+    post: postClip,
+    loadState: () => loadClipState(CLIP_STATE_FILE),
+    saveState: (state) => saveClipState(CLIP_STATE_FILE, state),
+  })
+  : null;
+
+/**
+ * Clip-Feed-Einstellung aus dem Panel speichern und den Feed passend starten/
+ * stoppen. Nur mitgeschickte Felder ändern sich. Wirft 400 bei Unfug.
+ */
+function setClipFeedSettings(data) {
+  const d = data && typeof data === 'object' ? data : {};
+  const next = { ...settings.clipFeed };
+  try {
+    if (d.enabled !== undefined) next.enabled = d.enabled === true;
+    if (d.login !== undefined) next.login = parseTwitchLogin(d.login);
+    if (d.delayMinutes !== undefined) next.delayMinutes = parseClipDelay(d.delayMinutes);
+    if (d.template !== undefined) next.template = parseClipTemplate(d.template);
+  } catch (err) {
+    throw httpError(400, err.message);
+  }
+  if (d.channelId !== undefined) {
+    const id = String(d.channelId ?? '').trim();
+    if (id && !/^\d{5,25}$/.test(id)) throw httpError(400, 'Ungültige Kanal-ID');
+    const channels = getTextChannels();
+    if (id && channels.length && !channels.some((c) => c.id === id)) {
+      throw httpError(400, 'Kanal gehört nicht zum Server oder ist kein Textkanal');
+    }
+    next.channelId = id;
+  }
+  if (next.enabled && !next.login) throw httpError(400, 'Erst einen Twitch-Kanal eintragen, dann aktivieren');
+  if (next.enabled && !next.channelId) throw httpError(400, 'Erst einen Discord-Kanal wählen, dann aktivieren');
+  settings = saveSettings(SETTINGS_FILE, { ...settings, clipFeed: next });
+  clipFeed?.reconcile();
+  return settings.clipFeed;
+}
+
+/** Eine Zeile fürs Status-Modul. */
+function clipStatusSummary() {
+  const rt = clipFeed.status();
+  return {
+    available: true,
+    enabled: settings.clipFeed.enabled,
+    login: settings.clipFeed.login || null,
+    state: rt.state,
+    error: rt.error,
+    pending: rt.pending,
+    posted: rt.stats.posted,
+  };
+}
+
+/** Alles, was das Panel-Modul "Clips" anzeigt. */
+function getClipFeedState() {
+  const cfg = settings.clipFeed;
+  return {
+    available: Boolean(clipFeed),
+    missingEnv: clipMissingEnv,
+    settings: cfg,
+    defaults: { login: TWITCH_LOGIN.toLowerCase(), template: CLIP_DEFAULT_TEMPLATE },
+    limits: { templateMax: CLIP_TEMPLATE_MAX, delayMax: CLIP_DELAY_MAX, pollSeconds: CLIP_POLL_MS / 1000 },
+    channels: getTextChannels(),
+    missingPermissions: missingClipPermissions(cfg.channelId),
+    runtime: clipFeed ? clipFeed.status() : null,
+  };
 }
 
 // --- KI-Stimme: Antwort auf @Erwähnung ---
@@ -1192,6 +1296,7 @@ if (ADMIN_PASSWORD) {
       bridge: bridge
         ? { available: true, enabled: settings.chatBridge.enabled, connection: bridge.status().connection, account: twitchAuth.info().login }
         : { available: false, missingEnv: bridgeMissingEnv },
+      clips: clipFeed ? clipStatusSummary() : { available: false, missingEnv: clipMissingEnv },
       birthday: {
         count: Object.keys(birthdays).length,
         channelId: birthdayChannelId() || null,
@@ -1227,6 +1332,10 @@ if (ADMIN_PASSWORD) {
       refreshMod: () => bridge.refreshModStatus(),
     },
     bridgeUnavailable: bridge ? null : { missingEnv: bridgeMissingEnv },
+    clips: {
+      getState: getClipFeedState,
+      setSettings: setClipFeedSettings,
+    },
     birthdays: {
       getState: getBirthdayState,
       set: setBirthday,
@@ -1254,6 +1363,8 @@ client.once('clientReady', async () => {
   if (!liveEnabled) console.log('[discord] /live ausgelassen — TWITCH_CLIENT_ID/SECRET/LOGIN unvollständig');
   if (bridge) bridge.reconcile();
   else console.log(`[brücke] nicht verfügbar — fehlt: ${bridgeMissingEnv.join(', ')}`);
+  if (clipFeed) clipFeed.reconcile();
+  else console.log(`[clips] nicht verfügbar — fehlt: ${clipMissingEnv.join(', ')}`);
   // Erst nach der Discord-Verbindung starten: holt verpasste Tage nach und plant
   // den nächsten Lauf. Ohne Kanal bleibt der Kalender still (nur Einträge).
   if (!birthdayChannelId()) console.log('[geburtstag] kein Kanal gesetzt — Glückwünsche aus (Panel oder BIRTHDAY_CHANNEL_ID)');
@@ -1264,7 +1375,7 @@ client.once('clientReady', async () => {
 });
 
 // Nach einem Discord-Reconnect die Brücke ggf. wieder anwerfen.
-client.on('shardResume', () => bridge?.reconcile());
+client.on('shardResume', () => { bridge?.reconcile(); clipFeed?.reconcile(); });
 
 client.on('error', (err) => console.error('[discord] Fehler:', err.message));
 
@@ -1290,6 +1401,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     console.log(`[exit] ${signal} empfangen, fahre herunter`);
     server.close();
     bridge?.stop();
+    clipFeed?.stop();
     birthdayScheduler.stop();
     client.destroy();
     process.exit(0);

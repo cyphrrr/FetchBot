@@ -1,5 +1,5 @@
 // Laufzeit-Einstellungen (Live-Ansage-Mention + Rollenverteiler + Chat-Brücke +
-// Geburtstagskalender). Liegt als
+// Clip-Feed + Geburtstagskalender). Liegt als
 // settings.json im data/-Mount neben commands.json und überlebt damit Rebuilds.
 // Erweiterbar: weitere Felder einfach in normalizeSettings ergänzen.
 import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
@@ -118,6 +118,56 @@ export function normalizeChatBridge(raw) {
   return {
     enabled: b.enabled === true,
     channelId: /^\d{5,25}$/.test(channelId) ? channelId : '',
+  };
+}
+
+// --- Clip-Feed: neue Twitch-Clips in einen Discord-Kanal ---
+// { enabled, login, channelId, delayMinutes, template }. Standard: aus.
+// Der Zustand (gepostete/wartende Clips) liegt NICHT hier, sondern in clip-feed.json.
+export const CLIP_PLACEHOLDERS = ['{titel}', '{ersteller}', '{url}'];
+export const CLIP_DEFAULT_TEMPLATE = '🎬 Neuer Clip von **{ersteller}**: {titel}\n{url}';
+export const CLIP_TEMPLATE_MAX = 1500;
+export const CLIP_DELAY_MAX = 1440; // Minuten (24 Stunden)
+const TWITCH_LOGIN_RULE = /^[a-z0-9_]{1,25}$/;
+
+/**
+ * Twitch-Login streng prüfen (Panel). Nimmt auch einen eingefügten Kanal-Link
+ * (twitch.tv/name) an. Leer ist erlaubt (= kein Kanal). Wirft mit deutscher Meldung.
+ */
+export function parseTwitchLogin(raw) {
+  let s = String(raw ?? '').trim().toLowerCase();
+  s = s.replace(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\//, '').replace(/^@/, '').replace(/[/?#].*$/, '');
+  if (s && !TWITCH_LOGIN_RULE.test(s)) throw new Error('Twitch-Kanal: nur der Login-Name (a-z, 0-9, _), z.B. meinkanal');
+  return s;
+}
+
+/** Verzögerung in Minuten streng prüfen (Panel). Wirft mit deutscher Meldung. */
+export function parseClipDelay(raw) {
+  const n = raw === '' || raw == null ? 0 : Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > CLIP_DELAY_MAX) throw new Error(`Verzögerung: ganze Minuten von 0 bis ${CLIP_DELAY_MAX}`);
+  return n;
+}
+
+/** Nachrichtenvorlage streng prüfen (Panel). Leer = Standardtext. Wirft mit deutscher Meldung. */
+export function parseClipTemplate(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return CLIP_DEFAULT_TEMPLATE;
+  if (s.length > CLIP_TEMPLATE_MAX) throw new Error(`Vorlage ist länger als ${CLIP_TEMPLATE_MAX} Zeichen`);
+  if (!s.includes('{url}')) throw new Error('Vorlage: {url} fehlt — dort steht der Link zum Clip');
+  return s;
+}
+
+/** Prüft/normalisiert die Clip-Feed-Einstellung. Tolerant, wirft nicht. */
+export function normalizeClipFeed(raw) {
+  const c = raw && typeof raw === 'object' ? raw : {};
+  const tryParse = (fn, v, fallback) => { try { return fn(v); } catch { return fallback; } };
+  const channelId = str(c.channelId, 30);
+  return {
+    enabled: c.enabled === true,
+    login: tryParse(parseTwitchLogin, c.login, ''),
+    channelId: /^\d{5,25}$/.test(channelId) ? channelId : '',
+    delayMinutes: tryParse(parseClipDelay, c.delayMinutes, 0),
+    template: tryParse(parseClipTemplate, c.template, CLIP_DEFAULT_TEMPLATE),
   };
 }
 
@@ -319,6 +369,7 @@ export function normalizeSettings(raw) {
     mention: normalizeMention(s.mention),
     roleDistributors: normalizeDistributors(s),
     chatBridge: normalizeChatBridge(s.chatBridge),
+    clipFeed: normalizeClipFeed(s.clipFeed),
     birthday: normalizeBirthdaySettings(s.birthday),
     ai: normalizeAiSettings(s.ai),
   };

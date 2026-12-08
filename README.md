@@ -34,6 +34,7 @@ A small Discord bot with a browser admin panel:
 | Birthday calendar (`/geburtstag`) | `DISCORD_GUILD_ID` + a channel (panel or `BIRTHDAY_CHANNEL_ID`) + `TZ` |
 | Twitch `/live` command | above + `TWITCH_CLIENT_ID/SECRET/LOGIN` |
 | Twitch go-live post (`/notify`) | above + `DISCORD_CHANNEL_ID` + an external poller (e.g. n8n) |
+| Clip feed (new Twitch clips) | `TWITCH_CLIENT_ID/SECRET` + panel (no Twitch login, no scopes) |
 | Twitch ↔ Discord chat bridge | `/live` values + `TWITCH_REDIRECT_URI` + panel + **Message Content Intent** + a Twitch bot account |
 | AI voice (mentions, birthdays, go-live line) | `ANTHROPIC_API_KEY` + panel (switched on per feature) |
 
@@ -90,7 +91,7 @@ the annotated list. The essentials:
 | `ADMIN_TRUST_PROXY` | Set to `1` only when behind a reverse proxy. |
 | `DISCORD_CHANNEL_ID` | Target channel for the go-live post (only for `/notify`). |
 | `MENTION_ROLE_ID` | Start default for the go-live mention (empty / `everyone` / role ID). |
-| `TWITCH_CLIENT_ID/SECRET/LOGIN` | For `/live` and the chat bridge; all three or none. |
+| `TWITCH_CLIENT_ID/SECRET/LOGIN` | All three for `/live` and the chat bridge; the clip feed only needs ID + secret. |
 | `TWITCH_REDIRECT_URI` | Enables the chat bridge (OAuth callback of the panel, e.g. `https://bot.example.com/twitch/callback`). |
 | `NOTIFY_TOKEN` | If set, `/notify` requires header `X-Notify-Token`. |
 | `BIRTHDAY_CHANNEL_ID` | Birthday greeting channel, used while none is picked in the panel. |
@@ -302,6 +303,56 @@ endpoint binds there and not to `0.0.0.0`.
 Responses: `200` sent · `400` missing field · `503` bot not ready / no channel
 configured · `500` Discord error.
 
+## Optional: Clip feed (new Twitch clips in Discord)
+
+Posts every new clip of a Twitch channel to a Discord channel automatically. Everything is
+configured in the panel under **Clips** and applies immediately, without a restart.
+
+### Setup
+
+1. Set `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` in `.env` — the same Twitch app as
+   for `/live` (Twitch console → Applications). The clip feed does **not** need
+   `TWITCH_LOGIN` or `TWITCH_REDIRECT_URI`. Restart the container.
+2. Panel → **Clips**: enter the Twitch channel and the Discord channel, tick
+   "Clip-Feed aktiv", save.
+3. Give the bot these permissions in the Discord channel: **View Channel**, **Send
+   Messages**, **Embed Links**. The panel warns if one is missing.
+
+**Twitch permissions:** none. The bot reads clips with an app token (client credentials)
+via `GET /helix/clips`, which needs no scope and no login. No Twitch account has to be
+connected.
+
+### Settings
+
+| Field | Meaning |
+| --- | --- |
+| Clip-Feed aktiv | On/off. |
+| Twitch-Kanal | Login name from `twitch.tv/…` (a pasted link works too). Prefilled with `TWITCH_LOGIN`. |
+| Discord-Kanal | Where clips are posted (same picker as the chat bridge). |
+| Verzögerung in Minuten | Delay. `0` = immediately (default). Above 0 the bot waits until the clip is that old and checks first that it still exists; deleted clips are dropped. Max 1440. |
+| Nachricht | Template with `{titel}` (title), `{ersteller}` (creator), `{url}`; `{url}` is required. Default: `🎬 Neuer Clip von **{ersteller}**: {titel}` followed by `{url}`. Discord unfurls the link into a clip preview. |
+
+### Behaviour
+
+- **Polls about every 60 seconds.** Twitch has no event for new clips (EventSub has no
+  clip type), so the bot polls. Each poll costs 1 point of the Twitch rate limit (plus,
+  rarely, one for paging, the existence check and the hourly channel check) — roughly 1–2
+  points per minute. Even many instances sharing one Twitch app stay far below the limit.
+  If it does get tight, the bot waits for the reset Twitch reports.
+- **Each clip once.** Posted and waiting clips are stored in `data/clip-feed.json`; a
+  restart neither double-posts nor loses waiting clips. Clips created while the bot was
+  offline are caught up (at most the last 7 days, at most 10 posts per minute).
+- **First activation:** switching it on never posts old clips, only clips from that moment
+  on. The same applies when switching it back on after a pause and when changing the
+  Twitch channel.
+- **No pings:** mentions in a clip title or the template (`@everyone`, roles) never ping.
+- **Errors** never take the bot down. Twitch unreachable → retry with growing delay (up
+  to 5 minutes). Channel not found (renamed, suspended, deleted) → shown in the panel.
+  Missing Discord permissions → the clip stays waiting and is retried, then dropped after
+  24 hours. The last error is shown under **Clips → Laufzeit** and on **Status**.
+- A clip only counts as posted after it was sent successfully. Only if the process dies
+  exactly between sending and saving can a clip appear twice.
+
 ## Optional: Twitch ↔ Discord chat bridge
 
 Connects the Twitch chat of `TWITCH_LOGIN` with **one** Discord channel, both ways. Which
@@ -380,6 +431,8 @@ npm install && npm test
 
 Runs the bridge's text conversion, the Twitch login and the full bridge flow against a
 simulated Twitch and Discord (no network), plus the panel's bridge API.
+`test/clip-feed.test.js` covers the clip feed with a fake clock: deduplication (across
+restarts too), the delay including deleted clips, first activation and error cases.
 
 `test/startup.test.js` is a startup smoke test: it launches `node index.js` as a real
 process with fake credentials and a temporary data directory, and waits for
