@@ -23,4 +23,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: docker build .
+      - run: docker build -t fetchbot-ci .
+      # Starttest im echten Image: fehlt dort eine Datei (Dockerfile-COPY), scheitert
+      # der Import vor dieser Zeile. Der Discord-Login mit Fake-Token scheitert danach
+      # erwartbar — deshalb nur auf die Log-Zeile prüfen, nicht auf den Exit-Code.
+      - name: Image startet
+        run: |
+          out=$(timeout 30 docker run --rm -e DISCORD_BOT_TOKEN=fake fetchbot-ci 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q '\[http\] Endpoint lauscht auf Port'
