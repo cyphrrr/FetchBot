@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createAi } from '../ai.js';
 import {
   findMembers, memberQuery, addMemberTargets, buildCommandTool, STREAM_TOOL, commandAllowedMentions,
-  MEMBER_TOOL_NAME, COMMAND_TOOL_NAME, MEMBER_SEARCH_LIMIT,
+  MEMBER_TOOL_NAME, COMMAND_TOOL_NAME, PING_TOOL_NAME, MEMBER_SEARCH_LIMIT,
 } from '../ai-tools.js';
 import { searchMemberTargets } from '../ai-mention.js';
 import { buildChatPrompt } from '../ai-prompt.js';
@@ -178,7 +178,7 @@ const COMMANDS = {
  * Fake-Client: spielt pro Runde die angegebenen Werkzeug-Aufrufe ab, danach Text.
  * rounds: [[{ name, input }], …]
  */
-function scriptedClient(rounds) {
+function scriptedClient(rounds, finalText = 'Wen meinst du, Kai oder Kaiser?') {
   const requests = [];
   return {
     requests,
@@ -186,7 +186,7 @@ function scriptedClient(rounds) {
       async create(params) {
         requests.push(JSON.parse(JSON.stringify(params)));
         const round = rounds[requests.length - 1];
-        if (!round) return { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Wen meinst du, Kai oder Kaiser?' }] };
+        if (!round) return { stop_reason: 'end_turn', content: [{ type: 'text', text: finalText }] };
         return {
           stop_reason: 'tool_use',
           content: round.map((c, i) => ({ type: 'tool_use', id: `tu_${requests.length}_${i}`, name: c.name, input: c.input })),
@@ -196,15 +196,15 @@ function scriptedClient(rounds) {
   };
 }
 
-function setup(rounds, { memberSearch = true, cmds = COMMANDS, targets = [], searchMembers = async () => [] } = {}) {
-  const client = scriptedClient(rounds);
+function setup(rounds, { memberSearch = true, cmds = COMMANDS, targets = [], searchMembers = async () => [], finalText, badWord = null } = {}) {
+  const client = scriptedClient(rounds, finalText);
   const posted = [];
   const searches = [];
   const logs = [];
   const ai = createAi({
     client,
     getConfig: () => ({ name: 'Napoli', persona: '', perMinute: 100, cooldownSeconds: 0, dailyLimit: 100, mentionReplies: true, memberSearch }),
-    wordList: { matches: () => false },
+    wordList: { matches: (t) => Boolean(badWord && String(t).includes(badWord)) },
     getCommands: () => cmds,
     random: () => 0,
     log: (l) => logs.push(l),
@@ -228,7 +228,8 @@ test('Werkzeug fehlt, wenn Schalter aus, kein Befehl freigegeben oder ohne searc
     await s.ask();
     const names = (s.client.requests[0].tools ?? []).map((t) => t.name);
     assert.equal(names.includes(MEMBER_TOOL_NAME), false);
-    assert.doesNotMatch(s.client.requests[0].system, /PERSON SUCHEN/);
+    assert.equal(names.includes(PING_TOOL_NAME), false);
+    assert.doesNotMatch(s.client.requests[0].system, /PERSON SUCHEN|# ANPINGEN/);
   }
   const s = setup([]);
   await s.ask('hi', { searchMembers: null });
@@ -237,8 +238,9 @@ test('Werkzeug fehlt, wenn Schalter aus, kein Befehl freigegeben oder ohne searc
   const on = setup([]);
   await on.ask();
   const req = on.client.requests[0];
-  assert.deepEqual(req.tools.map((t) => t.name), [COMMAND_TOOL_NAME, MEMBER_TOOL_NAME]);
+  assert.deepEqual(req.tools.map((t) => t.name), [COMMAND_TOOL_NAME, MEMBER_TOOL_NAME, PING_TOOL_NAME]);
   assert.match(req.system, /# PERSON SUCHEN/);
+  assert.match(req.system, /# ANPINGEN/);
   assert.match(req.tools[0].description, new RegExp(MEMBER_TOOL_NAME));
   assert.doesNotMatch(buildCommandTool(COMMANDS).description, new RegExp(MEMBER_TOOL_NAME));
 });
@@ -304,7 +306,7 @@ test('Stream-Werkzeug nur für den Twitch-Kanal, Online-Status von Mitgliedern u
   const p = buildChatPrompt({ name: 'Napoli', authorName: 'Jule', text: 'hau mal den m0og an, ob der da is', streamTool: true, commandTool: true, memberTool: true, targets: [] });
   assert.match(p.system, /ob ein Mitglied des Servers da, online oder wach ist[^\n]*keine Stream-Frage/);
   assert.match(p.system, /online, da oder erreichbar ist, kannst du nicht sehen/);
-  assert.match(p.system, /Mehrere gefunden: führ nichts aus und rate nicht/);
+  assert.match(p.system, /Mehrere gefunden: führ nichts aus, ping niemanden an und rate nicht/);
   assert.match(p.system, /erwähnst niemanden mit @/);
   // Ohne Suche: der alte Hinweis "mit @ erwähnen".
   const off = buildChatPrompt({ name: 'Napoli', authorName: 'Jule', text: 'x', commandTool: true, targets: [] });
@@ -313,11 +315,70 @@ test('Stream-Werkzeug nur für den Twitch-Kanal, Online-Status von Mitgliedern u
 });
 
 test('Befehl nur, wenn er passt: kein Ersatz fürs Anpingen, nicht bei Bitten mit mehr als dem Befehl', () => {
-  const p = buildChatPrompt({ name: 'Napoli', authorName: 'Jule', text: 'Ping mal den m0og an und stell dich vor', commandTool: true, memberTool: true, targets: [] });
+  const p = buildChatPrompt({ name: 'Napoli', authorName: 'Jule', text: 'Ping mal den m0og an und stell dich vor', commandTool: true, memberTool: true, pingTool: true, targets: [] });
   assert.match(p.system, /"Ping mal X an"[^\n]*sind keine Befehle, auch kein Anstupsen/);
-  assert.match(p.system, /Anpingen kannst du selbst niemanden/);
+  assert.match(p.system, /steht im Abschnitt ANPINGEN/);
+  assert.match(p.system, /# ANPINGEN\n[^\n]*person_anpingen/);
+  // Ohne Ping-Werkzeug: die KI sagt, dass sie nicht pingen kann.
+  const off = buildChatPrompt({ name: 'Napoli', authorName: 'Jule', text: 'x', commandTool: true, targets: [] });
+  assert.match(off.system, /Anpingen kannst du selbst niemanden/);
+  assert.doesNotMatch(off.system, /# ANPINGEN/);
   assert.match(p.system, /Will die Person mehr als nur den Befehl[^\n]*führst du keinen Befehl aus/);
   const tool = buildCommandTool(COMMANDS, { memberSearch: true });
   assert.match(tool.description, /nicht als Ersatz fürs Anpingen/);
   assert.match(tool.description, /Nicht nutzen, wenn sie mehr will/);
+});
+
+// --- Person anpingen ---
+
+const PING_TEXT = 'Hey, ich bin Napoli, der Hund vom Server! 🐶';
+
+test('Suchen, anpingen, eigene Antwort: pingId kommt aus dem Code, KI sieht keine ID', async () => {
+  const s = setup([
+    [{ name: MEMBER_TOOL_NAME, input: { name: 'm0og' } }],
+    [{ name: PING_TOOL_NAME, input: { ziel: 1 } }],
+  ], { searchMembers: async () => [{ id: '500', name: 'm0og' }], finalText: PING_TEXT });
+  const result = await s.ask('Ping mal den m0og an und stell dich vor');
+  assert.equal(result.flag, 'ok');
+  assert.equal(result.text, PING_TEXT);
+  assert.equal(result.pingId, '500');
+  assert.match(resultsOf(s.client, 2)[0], /Vorgemerkt: Person 1/);
+  assert.doesNotMatch(JSON.stringify(s.client.requests), /"500"|<@500>/);
+  assert.deepEqual(s.posted, []);
+  assert.ok(s.logs.includes('[ki] ping: 1 Person'));
+  // So baut index.js die Nachricht: nur diese ID darf pingen.
+  assert.deepEqual(commandAllowedMentions(result.pingId), { parse: [], users: ['500'] });
+});
+
+test('Ungültige Nummer, zweiter Ping und Ping ohne Schalter: niemand wird gepingt', async () => {
+  const bad = setup([[{ name: PING_TOOL_NAME, input: { ziel: 3 } }]], { targets: [{ id: '300', name: 'Lena' }], finalText: PING_TEXT });
+  const r1 = await bad.ask('ping mal wen an');
+  assert.equal(r1.pingId, undefined);
+  assert.match(resultsOf(bad.client, 1)[0], /Nicht vorgemerkt/);
+
+  const two = setup([[{ name: PING_TOOL_NAME, input: { ziel: 1 } }, { name: PING_TOOL_NAME, input: { ziel: 2 } }]],
+    { targets: [{ id: '300', name: 'Lena' }, { id: '400', name: 'Mo' }], finalText: PING_TEXT });
+  const r2 = await two.ask('ping Lena und Mo an');
+  assert.equal(r2.pingId, '300');
+  assert.match(resultsOf(two.client, 1)[1], /höchstens eine Person/);
+
+  const off = setup([], { memberSearch: false, targets: [{ id: '300', name: 'Lena' }], finalText: PING_TEXT });
+  assert.equal((await off.ask('ping Lena an')).pingId, undefined);
+});
+
+test('Antwort fällt durch den Filter: Standardantwort ohne Ping', async () => {
+  const s = setup([[{ name: PING_TOOL_NAME, input: { ziel: 1 } }]],
+    { targets: [{ id: '300', name: 'Lena' }], finalText: 'du BÖSEWORT', badWord: 'BÖSEWORT' });
+  const result = await s.ask('ping Lena an');
+  assert.equal(result.flag, 'hass_in_antwort');
+  assert.equal(result.pingId, undefined);
+});
+
+test('Ping nach einem Befehl: nicht vorgemerkt, der Befehl ist die Antwort', async () => {
+  const s = setup([[{ name: COMMAND_TOOL_NAME, input: { befehl: 'runde' } }, { name: PING_TOOL_NAME, input: { ziel: 1 } }]],
+    { targets: [{ id: '300', name: 'Lena' }] });
+  const result = await s.ask('Runde für alle und ping Lena an');
+  assert.equal(result.flag, 'befehl');
+  assert.equal(result.pingId, undefined);
+  assert.equal(s.posted.length, 1);
 });

@@ -645,8 +645,12 @@ async function handleAiMention(message) {
       if (result.flag !== 'sperre') await message.react('⏳').catch(() => {});
       return;
     }
-    // Niemand wird gepingt, auch nicht die fragende Person.
-    await message.reply({ content: result.text, allowedMentions: { parse: [], repliedUser: false } });
+    // Gepingt wird höchstens die eine Person, die die KI per person_anpingen gewählt hat
+    // (nur aus Erwähnten/Gefundenen, die ID setzt der Code). Nie die fragende Person.
+    await message.reply({
+      content: result.pingId ? `<@${result.pingId}> ${result.text}` : result.text,
+      allowedMentions: { ...commandAllowedMentions(result.pingId), repliedUser: false },
+    });
   } catch (err) {
     console.error('[ki] Antwort nicht gesendet:', err.message);
   }

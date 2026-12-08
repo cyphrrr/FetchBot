@@ -230,7 +230,8 @@ under **KI-Stimme** (default: all off):
   as a reply to the message. That post *is* the answer; the AI adds no text of its own.
   Details below.
 - **Find targets by name** (extra switch, off by default, only with commands via mention) —
-  "@Bot poke m0og" then works without an @ in front of the name. Details below.
+  "@Bot poke m0og" then works without an @ in front of the name, and "@Bot ping m0og and
+  introduce yourself" pings m0og in the reply. Details below.
 
 **Commands via mention.** Each text command has two extra fields in the panel editor:
 
@@ -264,6 +265,14 @@ find the person. At most one search per message. The lookup uses Discord's membe
 (with a limit) plus the member cache, never the full list. The bot cannot see whether
 someone is **online** (no presence intent) and says so. The switch applies immediately,
 no restart.
+
+The same switch lets the AI **ping exactly one person in its own reply** (tool
+`person_anpingen`), only when explicitly asked ("ping …", "let … know", "say hi to …"). It
+again only picks a number from "Erwähnte Personen" or the search result; the bot puts
+`<@id>` in front of the reply and allows only that one ID to be pinged. The AI itself still
+never writes an @. The ping is only sent if the reply passes all filters (never on canned
+replies), never the author, never together with a command. Rate limits, cooldown and the
+daily cap throttle ping spam like any other reply. Log line: `[ki] ping: 1 Person` (no names).
 
 Name and personality are set per deployment in the panel (empty name = the Discord bot
 name). A daily cap limits cost, a per-person limit stops spam. The panel shows **counters
