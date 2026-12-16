@@ -37,6 +37,7 @@ A small Discord bot with a browser admin panel:
 | Clip feed (new Twitch clips) | `TWITCH_CLIENT_ID/SECRET` + panel (no Twitch login, no scopes) |
 | Twitch ↔ Discord chat bridge | `/live` values + `TWITCH_REDIRECT_URI` + panel + **Message Content Intent** + a Twitch bot account |
 | AI voice (mentions, birthdays, go-live line) | `ANTHROPIC_API_KEY` + panel (switched on per feature) |
+| Jukebox (song wishes in the AI chat) | `ANTHROPIC_API_KEY` + `YOUTUBE_API_KEY` + panel |
 
 ## Quick start
 
@@ -95,6 +96,8 @@ the annotated list. The essentials:
 | `TWITCH_REDIRECT_URI` | Enables the chat bridge (OAuth callback of the panel, e.g. `https://bot.example.com/twitch/callback`). |
 | `NOTIFY_TOKEN` | If set, `/notify` requires header `X-Notify-Token`. |
 | `BIRTHDAY_CHANNEL_ID` | Birthday greeting channel, used while none is picked in the panel. |
+| `ANTHROPIC_API_KEY` / `AI_MODEL` | Enables the AI voice (see below). |
+| `YOUTUBE_API_KEY` | Enables the jukebox in the AI chat (see "Jukebox"). |
 | `TZ` | Time zone for the birthday calendar (default `Europe/Berlin` via compose). |
 | `HTTP_PORT` | Internal notify/health port (also drives the compose port mapping). |
 | `BOT_CONTAINER_NAME` | Container name (compose); rename to run several instances. |
@@ -448,6 +451,60 @@ full `/clear` are not mirrored. The message mapping lives in memory only, so aft
 older messages can no longer be deleted in sync. Logs use the prefixes `[brücke]` and
 `[twitch-auth]`; the panel shows connection state, counters and the last error.
 
+## Optional: Jukebox (song wishes in the AI chat)
+
+Members ask the bot for music in an AI conversation — "@Bot play 99 Luftballons", "@Bot
+something calm from the 80s". The AI turns the wish into a search query, calls the tool
+`jukebox_search`, picks the best of up to 5 hits and posts its link
+(`https://www.youtube.com/watch?v=…`) with a short sentence in the bot's own voice. Discord
+embeds the player. There is **no slash command**, the bot never plays music on its own, it
+does not join voice channels and downloads nothing.
+
+### Setup
+
+1. Open the [Google Cloud Console](https://console.cloud.google.com/) and create a project
+   (or pick one).
+2. **APIs & Services → Library** → search for **YouTube Data API v3** → **Enable**.
+3. **APIs & Services → Credentials → Create credentials → API key**.
+4. Edit the key → **API restrictions → Restrict key** → tick only *YouTube Data API v3*
+   → save. (No OAuth, no consent screen needed: search only reads public data.)
+5. Put it into `.env` as `YOUTUBE_API_KEY=…` and restart the container.
+6. Panel → **KI-Stimme** → tick **Jukebox** (default: off) → save.
+
+Without the key (or without `ANTHROPIC_API_KEY`) the feature is off and the AI is not even
+offered the tool. The startup log says `[jukebox] nicht verfügbar — fehlt: YOUTUBE_API_KEY`
+or `[jukebox] verfügbar — an`/`aus (im Panel einschalten)`.
+
+### Behaviour
+
+- Only where the AI chat answers anyway: mention replies on, and only in the channels ticked
+  for the AI voice. All AI limits (per minute, cooldown, daily cap) apply as usual.
+- Search: official `search.list` only — videos, category Music, embeddable only, region DE,
+  SafeSearch moderate. No unofficial search or scraping libraries.
+- **The AI can only post links the tool returned in this very answer.** The output filter
+  keeps exactly one link of the form `https://www.youtube.com/watch?v=<ID>` whose ID came
+  from the tool and strips every other link (invented IDs, `youtu.be`, extra parameters,
+  other sites) as before.
+- No hit, a limit reached or the quota used up → the tool returns a clear status and the AI
+  says so in character instead of staying silent or inventing a link.
+- The rules and filters of the AI voice apply to song wishes too: the word list checks the
+  wish, the search query, the hit titles and the answer; hits whose title or channel match
+  are dropped.
+
+### Saving quota
+
+One search costs 100 of the 10,000 free daily units (≈ 100 searches).
+
+- **Cache** in `data/jukebox.json`: the same wish (normalised: case, spaces) returns the
+  stored hits without a new search — hits for 30 days, "no hit" for 1 day, max. 500 entries.
+  The panel shows its size and can clear it.
+- **Limits** (panel → KI-Stimme → Limits): searches **per member per day** (default 10) and
+  **per day for the whole instance** (default 90). Only real API searches count; cache hits
+  are free. The counters live in `data/jukebox.json` and survive a restart.
+- The day switches at midnight **Pacific Time**, like Google's quota. After a
+  `quotaExceeded` answer the bot makes no more calls until then.
+- At most one search per message. The API key is never logged.
+
 ## Tests
 
 ```bash
@@ -459,12 +516,16 @@ simulated Twitch and Discord (no network), plus the panel's bridge API.
 `test/clip-feed.test.js` covers the clip feed with a fake clock: deduplication (across
 restarts too), the delay including deleted clips, first activation and error cases.
 
+`test/jukebox.test.js` covers the jukebox with a fake `fetch` (never the real API): request
+parameters, cache and expiry, both limits and the day switch, quota/HTTP/network errors,
+persistence across restarts, the link filter and the tool inside the AI flow.
+
 `test/startup.test.js` is a startup smoke test: it launches `node index.js` as a real
 process with fake credentials and a temporary data directory, and waits for
 `[http] Endpoint lauscht auf Port`. That line only appears once all top-level code has
 run, so a `ReferenceError`, `TypeError`, `SyntaxError` or missing module at startup fails
 the test. It runs twice: with only `DISCORD_BOT_TOKEN`, and with every optional feature
-switched on (Twitch, panel, chat bridge, AI voice, birthday channel). The Discord login
+switched on (Twitch, panel, chat bridge, AI voice, jukebox, birthday channel). The Discord login
 with the fake token fails afterwards, as expected; no network is needed. Errors inside
 event handlers or callbacks that only run later (e.g. after the Discord login) are not
 covered.

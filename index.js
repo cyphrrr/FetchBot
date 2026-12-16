@@ -15,6 +15,7 @@ import {
   parseBirthdayMessages, parseBirthdayGifs, pickRandom, normalizeAiSettings, AI_LIMITS,
 } from './settings.js';
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
+import { createJukebox } from './jukebox.js';
 import { commandAllowedMentions } from './ai-tools.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
 import { cleanPersona, HISTORY_MAX } from './ai-prompt.js';
@@ -81,6 +82,9 @@ const {
   // Optional: KI-Stimme über die Claude API. Leer = aus, der Bot bleibt bei festen Texten.
   ANTHROPIC_API_KEY = '',
   AI_MODEL = '',
+  // Optional: Jukebox im KI-Chat (YouTube Data API v3). Leer = aus, das Werkzeug wird
+  // der KI gar nicht angeboten. Braucht zusätzlich ANTHROPIC_API_KEY.
+  YOUTUBE_API_KEY = '',
 } = process.env;
 
 // Nur der Bot-Token ist wirklich Pflicht — ohne ihn kann der Bot sich nicht
@@ -135,7 +139,20 @@ const aiWordList = createWordList(join(dirname(COMMANDS_FILE), 'ai-wortliste.txt
 const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
 
 /** An/Aus-Schalter der KI im Panel (für Speichern, Panel-Status und Startlog). */
-const AI_SWITCHES = ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch'];
+const AI_SWITCHES = ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch', 'jukebox'];
+
+// Jukebox: Musikwünsche im KI-Chat per YouTube-Suche. Nur mit beiden Schlüsseln; ob sie
+// antwortet, entscheidet der Panel-Schalter (Standard: aus). Zwischenspeicher und Zähler
+// liegen im data/-Mount, damit ein Neustart kein Kontingent verschenkt.
+const jukeboxMissingEnv = [['ANTHROPIC_API_KEY', ANTHROPIC_API_KEY], ['YOUTUBE_API_KEY', YOUTUBE_API_KEY]]
+  .filter(([, v]) => !v).map(([k]) => k);
+const jukebox = jukeboxMissingEnv.length
+  ? null
+  : createJukebox({
+    apiKey: YOUTUBE_API_KEY,
+    file: join(dirname(COMMANDS_FILE), 'jukebox.json'),
+    getLimits: () => ({ userLimit: settings.ai.jukeboxUserLimit, dailyLimit: settings.ai.jukeboxDailyLimit }),
+  });
 
 /** Name, unter dem die KI spricht: aus dem Panel, sonst der Discord-Name des Bots. */
 function aiName() {
@@ -160,6 +177,7 @@ const ai = aiAvailable
     // ist in Ordnung, weil es nur im Pfeil steckt und bei jeder Antwort frisch gelesen
     // wird (damit auch nach reloadTextCommands aktuell).
     getCommands: () => textCommands,
+    jukebox,
   })
   : null;
 
@@ -1021,7 +1039,7 @@ function setAiSettings(data) {
     if (persona.length > AI_LIMITS.persona) throw httpError(400, `Persönlichkeit: höchstens ${AI_LIMITS.persona} Zeichen`);
     next.persona = cleanPersona(persona);
   }
-  for (const key of ['perMinute', 'cooldownSeconds', 'dailyLimit']) {
+  for (const key of ['perMinute', 'cooldownSeconds', 'dailyLimit', 'jukeboxUserLimit', 'jukeboxDailyLimit']) {
     if (d[key] === undefined) continue;
     const n = Number(d[key]);
     const [min, max] = AI_LIMITS[key];
@@ -1044,6 +1062,17 @@ function setAiSettings(data) {
   }
   settings = saveSettings(SETTINGS_FILE, { ...settings, ai: normalizeAiSettings(next) });
   return settings.ai;
+}
+
+/** Jukebox-Status fürs Panel. Ohne Schlüssel: available false + was in der .env fehlt. */
+function getJukeboxState() {
+  if (!jukebox) return { available: false, missingEnv: jukeboxMissingEnv, enabled: settings.ai.jukebox };
+  return { available: true, enabled: settings.ai.jukebox, ...jukebox.status() };
+}
+
+function clearJukeboxCache() {
+  if (!jukebox) throw httpError(503, `Jukebox ist nicht verfügbar — fehlt: ${jukeboxMissingEnv.join(', ')}`);
+  return jukebox.clearCache();
 }
 
 /** Probefrage aus dem Panel: kompletter Ablauf mit allen Filtern, postet nichts. */
@@ -1359,6 +1388,10 @@ if (ADMIN_PASSWORD) {
       setSettings: setAiSettings,
       test: testAi,
     },
+    jukebox: {
+      getState: getJukeboxState,
+      clearCache: clearJukeboxCache,
+    },
   });
   adminApp.listen(Number(ADMIN_PORT), () => {
     console.log(`[admin] Panel lauscht auf Port ${ADMIN_PORT}`);
@@ -1382,6 +1415,8 @@ client.once('clientReady', async () => {
   console.log(ai
     ? `[ki] verfügbar (${aiModel}) — an: ${AI_SWITCHES.filter((k) => settings.ai[k]).join(', ') || 'nichts (im Panel einschalten)'}`
     : '[ki] aus — ANTHROPIC_API_KEY fehlt');
+  if (jukebox) console.log(`[jukebox] verfügbar — ${settings.ai.jukebox ? 'an' : 'aus (im Panel einschalten)'}`);
+  else console.log(`[jukebox] nicht verfügbar — fehlt: ${jukeboxMissingEnv.join(', ')}`);
 });
 
 // Nach einem Discord-Reconnect die Brücke ggf. wieder anwerfen.

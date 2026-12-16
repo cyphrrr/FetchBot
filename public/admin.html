@@ -1451,6 +1451,10 @@ const AI_FLAG_SHORT = {
   rate: 'Minutenlimit', cooldown: 'Abstand', sperre: 'gesperrt', werkzeug: 'Werkzeug-Aufrufe',
   werkzeug_schleife: 'Werkzeug-Schleife', platzhalter_fehlt: 'Platzhalter fehlt',
   befehl: 'Befehle',
+  jukebox_ok: 'Jukebox-Treffer', jukebox_ok_cache: 'Jukebox aus Speicher', jukebox_leer: 'Jukebox ohne Treffer',
+  jukebox_leer_cache: 'Jukebox ohne Treffer (Speicher)', jukebox_limit_person: 'Jukebox-Limit Person',
+  jukebox_limit_tag: 'Jukebox-Tageslimit', jukebox_kontingent: 'YouTube-Kontingent leer',
+  jukebox_fehler: 'Jukebox-Fehler', jukebox_ungueltig: 'Jukebox abgelehnt', jukebox_hass: 'Jukebox Wortliste',
 };
 const AI_REPLY_KINDS = [
   ['theft', 'Bei Prompt-Klau / Jailbreak'],
@@ -1471,6 +1475,8 @@ async function renderAi(page) {
     return;
   }
   const { settings, limits, status } = data;
+  // Jukebox-Status (eigene API); scheitert sie, fehlt nur die Statuszeile.
+  const juke = await api('/api/jukebox').catch(() => null);
 
   // --- Karte 1: Wo spricht die KI? ---
   const where = blockCard(cardTitle('Wo spricht der Bot mit eigener Stimme?'));
@@ -1481,6 +1487,7 @@ async function renderAi(page) {
     ['live', 'Formuliert den Satz der Live-Ansage (sonst der feste Text)'],
     ['birthdayLookup', 'Darf bei Erwähnungen eingetragene Geburtstage nachschlagen (nur Tag und Monat, nie Jahr oder Alter)'],
     ['liveLookup', 'Darf bei Erwähnungen nachsehen, ob der Twitch-Kanal gerade live ist (Titel und Spiel; braucht die Twitch-Zugangsdaten)'],
+    ['jukebox', 'Jukebox: Wünscht sich jemand einen Song, sucht der Bot ihn auf YouTube und postet den Link (Discord zeigt den Player). Nur in den Kanälen unten, braucht YOUTUBE_API_KEY'],
     ['memberSearch', 'Ziele auch per Namen suchen: „stups mal den m0og an“ klappt ohne @, und auf Wunsch pingt die Antwort genau eine Person an („ping mal den m0og an“). Nur Leute, die den Kanal sehen; bei mehreren Treffern fragt der Bot nach'],
   ]) {
     const box = el('input', { type: 'checkbox', id: 'ai-' + key, checked: settings[key] });
@@ -1521,6 +1528,21 @@ async function renderAi(page) {
       + (filtered ? ' — Fallen viele Filter-Treffer auf harmlose Fragen, unter „Testen“ nachstellen.' : '')));
   }
   where.append(note('Bei Geburtstagsgrüßen gehen keine Namen, IDs oder Alter an die KI — sie schreibt nur eine Vorlage mit {user}. Klappt etwas nicht, nimmt der Bot still die festen Texte.'));
+  if (juke && !juke.available) {
+    where.append(note('Jukebox nicht verfügbar — es fehlt in der .env: ' + (juke.missingEnv?.join(', ') || '—') + '. Danach den Container neu starten. Anleitung in der README, Abschnitt „Jukebox“.', 'var(--warn)'));
+  } else if (juke) {
+    const jukeLine = note(`Jukebox: heute (Kontingent-Tag ${juke.day}, Pacific Time) ${juke.used} von ${juke.dailyLimit} YouTube-Suchen verbraucht${juke.quotaEmpty ? ' — Kontingent bei YouTube aufgebraucht' : ''} · ${juke.cacheSize} Wünsche im Zwischenspeicher`, juke.quotaEmpty ? 'var(--warn)' : null);
+    const clear = el('button', { className: 'btn', textContent: 'Zwischenspeicher leeren', style: 'margin-top:6px' });
+    clear.onclick = async () => {
+      clear.disabled = true;
+      try {
+        const r = await api('/api/jukebox/cache', { method: 'DELETE' });
+        toast(`${r.removed} Einträge gelöscht`);
+        await route();
+      } catch (err) { toast(err.message, 'err'); clear.disabled = false; }
+    };
+    where.append(jukeLine, clear);
+  }
   where.append(note('Nachschlagen: Fragt jemand den Bot nach Geburtstagen, bekommt die KI nur dann Anzeigenamen mit Tag und Monat (höchstens 10 auf einmal). Das Geburtsjahr verlässt den Server nie. Die Antwort ist im Kanal für alle sichtbar.'));
   page.append(where);
 
@@ -1540,11 +1562,16 @@ async function renderAi(page) {
   const perMinute = num(settings.perMinute, limits.perMinute);
   const cooldown = num(settings.cooldownSeconds, limits.cooldownSeconds);
   const daily = num(settings.dailyLimit, limits.dailyLimit);
+  const jukeUser = num(settings.jukeboxUserLimit, limits.jukeboxUserLimit);
+  const jukeDaily = num(settings.jukeboxDailyLimit, limits.jukeboxDailyLimit);
   lim.append(
     el('label', {}, 'Antworten pro Person und Minute'), perMinute,
     el('label', {}, 'Mindestabstand pro Person (Sekunden)'), cooldown,
     el('label', {}, 'Aufrufe pro Tag insgesamt (alle Funktionen zusammen)'), daily,
     note(`Ist ein Limit erreicht, reagiert der Bot mit ⏳ statt zu antworten. Nachrichten über ${data.maxInput} Zeichen lehnt er ab. Wer die Wortliste trifft, wird 10 Minuten ignoriert. Zähler liegen nur im Speicher und starten nach einem Neustart neu.`),
+    el('label', {}, 'Jukebox: YouTube-Suchen pro Person und Tag'), jukeUser,
+    el('label', {}, 'Jukebox: YouTube-Suchen pro Tag insgesamt'), jukeDaily,
+    note('Eine Suche kostet 100 Einheiten vom YouTube-Kontingent (Standard 10.000 am Tag, also rund 100 Suchen). Wiederholte Wünsche kommen aus dem Zwischenspeicher und kosten nichts. Diese Zähler überleben einen Neustart; der Tag wechselt um Mitternacht Pacific Time, wie bei Google.'),
   );
   page.append(lim);
 
@@ -1576,7 +1603,8 @@ async function renderAi(page) {
         body: JSON.stringify({
           mentionReplies: switches.mentionReplies.checked, birthday: switches.birthday.checked, live: switches.live.checked,
           birthdayLookup: switches.birthdayLookup.checked, liveLookup: switches.liveLookup.checked,
-          memberSearch: switches.memberSearch.checked,
+          memberSearch: switches.memberSearch.checked, jukebox: switches.jukebox.checked,
+          jukeboxUserLimit: Number(jukeUser.value), jukeboxDailyLimit: Number(jukeDaily.value),
           channels: channelIdsInp ? channelIdsInp.value.split('\n') : channelBoxes.filter((b) => b.checked).map((b) => b.dataset.channelId),
           name: nameInp.value, persona: personaInp.value,
           perMinute: Number(perMinute.value), cooldownSeconds: Number(cooldown.value), dailyLimit: Number(daily.value),

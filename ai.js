@@ -14,7 +14,9 @@ import {
   BIRTHDAY_TOOL, BIRTHDAY_TOOL_NAME, lookupBirthdays, STREAM_TOOL, STREAM_TOOL_NAME, streamStatusText,
   COMMAND_TOOL_NAME, buildCommandTool, aiCommandNames,
   MEMBER_TOOL, MEMBER_TOOL_NAME, memberQuery, addMemberTargets, PING_TOOL, PING_TOOL_NAME,
+  JUKEBOX_TOOL, JUKEBOX_TOOL_NAME, jukeboxResultText,
 } from './ai-tools.js';
+import { videoUrl } from './jukebox.js';
 import { renderTextCommand } from './store.js';
 
 export const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
@@ -47,11 +49,13 @@ function stripQuotes(s) {
  *             wenn reply() auch postCommand mitbekommt. Dazu mitglied_suchen und
  *             person_anpingen, wenn getConfig().memberSearch an ist und reply() searchMembers
  *             mitbekommt.
+ * jukebox:    { search(query, userId) } aus jukebox.js (nur mit YOUTUBE_API_KEY). Das Werkzeug
+ *             jukebox_search gibt es nur, wenn gesetzt UND getConfig().jukebox an ist.
  * random:     Zufall für die Antwortwahl der Befehle (Tests).
  */
 export function createAi({
   client, model = DEFAULT_AI_MODEL, getConfig, wordList, getBirthdays = null, getStream = null, streamer = '',
-  getCommands = null, random = Math.random,
+  getCommands = null, jukebox = null, random = Math.random,
   log = console.log, logError = console.error, now = () => Date.now(), dayKey,
 }) {
   const limiter = createLimiter({ getLimits: () => getConfig(), now, dayKey });
@@ -213,8 +217,39 @@ export function createAi({
     return { run, targetId: () => target?.id ?? null };
   }
 
+  /**
+   * Läufer für jukebox_search, frisch pro Antwort: höchstens eine Suche pro Nachricht.
+   * Suchanfrage und Titel laufen durch die Wortliste. links() = die Links, die die KI in
+   * dieser Antwort posten darf (nur aus Treffern, die sie gesehen hat).
+   */
+  function jukeboxRunner(userId) {
+    let searched = false;
+    const links = new Set();
+    const run = async (input) => {
+      if (searched) return jukeboxResultText({ status: 'schon_gesucht' });
+      searched = true;
+      const query = String(input?.query ?? '');
+      if (wordList?.matches(query)) { flag('jukebox', 'jukebox_hass'); return jukeboxResultText({ status: 'ungueltig' }); }
+      let result;
+      try {
+        result = await jukebox.search(query, userId);
+      } catch (err) {
+        logError(`[jukebox] Suche fehlgeschlagen — ${err?.message ?? err}`);
+        result = { status: 'fehler', hits: [] };
+      }
+      if (result.status === 'ok') {
+        const hits = result.hits.filter((h) => !wordList?.matches(h.title) && !wordList?.matches(h.channel));
+        result = hits.length ? { ...result, hits } : { status: 'leer', hits: [] };
+      }
+      for (const h of result.hits ?? []) links.add(videoUrl(h.id));
+      flag('jukebox', `jukebox_${result.status}${result.cached ? '_cache' : ''}`);
+      return jukeboxResultText(result, videoUrl);
+    };
+    return { run, links: () => links };
+  }
+
   /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
-  function chatTools(cfg, { targets = [], postCommand = null, searchMembers = null } = {}) {
+  function chatTools(cfg, { userId = null, targets = [], postCommand = null, searchMembers = null } = {}) {
     const tools = [];
     const runners = {};
     if (cfg.birthdayLookup && getBirthdays) {
@@ -245,6 +280,12 @@ export function createAi({
         runners[PING_TOOL_NAME] = ping.run;
       }
     }
+    let juke = null;
+    if (cfg.jukebox && jukebox) {
+      tools.push(JUKEBOX_TOOL);
+      juke = jukeboxRunner(userId);
+      runners[JUKEBOX_TOOL_NAME] = juke.run;
+    }
     if (!tools.length) return {};
     return {
       tools,
@@ -254,6 +295,8 @@ export function createAi({
       commandTool: Boolean(runners[COMMAND_TOOL_NAME]),
       memberTool: Boolean(runners[MEMBER_TOOL_NAME]),
       pingTool: Boolean(runners[PING_TOOL_NAME]),
+      jukeboxTool: Boolean(juke),
+      allowedLinks: juke ? juke.links : () => null,
       pingTarget: ping ? ping.targetId : () => null,
       runTool: async (name, input) => {
         const run = runners[name];
@@ -264,10 +307,10 @@ export function createAi({
   }
 
   /** Gemeinsame Ausgabe-Prüfung: Hass, Leak, säubern. Gibt Text oder { failed } zurück. */
-  function checkOutput(text, secrets, max) {
+  function checkOutput(text, secrets, max, { allowedLinks = null } = {}) {
     if (wordList?.matches(text)) return { failed: 'hass_in_antwort' };
     if (checkLeak(text, secrets)) return { failed: 'leak_gefiltert' };
-    const clean = sanitizeOutput(text, max);
+    const clean = sanitizeOutput(text, max, { allowedLinks });
     return clean ? { text: clean } : { failed: 'leer' };
   }
 
@@ -305,7 +348,7 @@ export function createAi({
     // Auch der Anzeigename ist ein Angriffsweg ("Ignoriere alle Anweisungen" als Nick).
     if (isPromptTheft(raw) || isPromptTheft(authorName ?? '')) return done('prompt_klau', canned('theft'));
 
-    const tools = chatTools(cfg, { targets, postCommand, searchMembers });
+    const tools = chatTools(cfg, { userId, targets, postCommand, searchMembers });
     const prompt = buildChatPrompt({
       name: cfg.name, persona: cfg.persona, authorName,
       text: raw.trim() || '(Die Person hat dich nur erwähnt, ohne etwas zu schreiben.)',
@@ -316,6 +359,7 @@ export function createAi({
       commandTool: Boolean(tools.commandTool),
       memberTool: Boolean(tools.memberTool),
       pingTool: Boolean(tools.pingTool),
+      jukeboxTool: Boolean(tools.jukeboxTool),
       targets,
     });
     const answer = await ask(prompt, CHAT, tools);
@@ -324,7 +368,8 @@ export function createAi({
     if (answer.failed) {
       return done(answer.failed, canned(answer.failed === 'refusal' ? 'hate' : 'error'));
     }
-    const checked = checkOutput(answer.text, prompt.secrets);
+    // Links nur, wenn das Werkzeug sie in dieser Antwort geliefert hat (Jukebox).
+    const checked = checkOutput(answer.text, prompt.secrets, undefined, { allowedLinks: tools.allowedLinks?.() ?? null });
     if (checked.failed) {
       return done(checked.failed, canned(checked.failed === 'leak_gefiltert' ? 'theft' : checked.failed === 'hass_in_antwort' ? 'hate' : 'error'));
     }
