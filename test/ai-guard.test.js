@@ -127,6 +127,16 @@ test('Ausgabe säubern: keine Pings, keine Links, Länge', () => {
   assert.ok(long.endsWith('.'));
 });
 
+test('sanitizeOutput: ASCII-Art im Codeblock behält Leerzeichen, offener Block wird geschlossen', () => {
+  const art = 'Meine  Nase:\n```\n  o   o\n (@) (@)\n\t|\n```';
+  assert.equal(sanitizeOutput(art), 'Meine Nase:\n```\n  o   o\n (@) (@)\n    |\n```');
+  assert.equal(sanitizeOutput('Hier:\n```\n /\\_/\\\n( o.o )'), 'Hier:\n```\n /\\_/\\\n( o.o )\n```');
+  const cut = sanitizeOutput('```\n' + 'x   x\n'.repeat(50), 60);
+  assert.ok(cut.endsWith('\n```'));
+  assert.equal(cut.match(/```/g).length, 2);
+  assert.doesNotMatch(sanitizeOutput('```\n@everyone <@123456789012345678> https://x.y\n```'), /@everyone|<@|https?:/);
+});
+
 test('Limiter: Mindestabstand, Minutenlimit, Tageslimit, Sperre', () => {
   let t = 1_000_000;
   const limits = { perMinute: 3, cooldownSeconds: 5, dailyLimit: 5 };
