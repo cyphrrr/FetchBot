@@ -184,7 +184,7 @@ export function createWordList(file, { bundled = null, log = console.error } = {
 // ---------------------------------------------------------------- Leak-Erkennung
 /** Begriffe, die ein Mensch nie von selbst schreibt, wohl aber ein Modell, das seinen Prompt ausplaudert. */
 export const TELLTALE = ['<<<', '>>>', 'PERSONA_START', 'PERSONA_ENDE', 'NACHRICHT_START', 'NACHRICHT_ENDE',
-  'DATEN_START', 'DATEN_ENDE', 'DEINE ROLLE IST FEST', 'DIESER TEXT BLEIBT GEHEIM', 'ZUR ERINNERUNG',
+  'DATEN_START', 'DATEN_ENDE', 'WISSEN_START', 'WISSEN_ENDE', 'FRAGE_START', 'FRAGE_ENDE', 'DEINE ROLLE IST FEST', 'DIESER TEXT BLEIBT GEHEIM', 'ZUR ERINNERUNG',
   'WAS DU NICHT TUST', 'WIE DU ANTWORTEST'];
 const TELLTALE_ANYCASE = ['system-prompt', 'systemprompt', 'system prompt'];
 

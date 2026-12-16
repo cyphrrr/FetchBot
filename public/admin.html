@@ -1455,6 +1455,9 @@ const AI_FLAG_SHORT = {
   jukebox_leer_cache: 'Jukebox ohne Treffer (Speicher)', jukebox_limit_person: 'Jukebox-Limit Person',
   jukebox_limit_tag: 'Jukebox-Tageslimit', jukebox_kontingent: 'YouTube-Kontingent leer',
   jukebox_fehler: 'Jukebox-Fehler', jukebox_ungueltig: 'Jukebox abgelehnt', jukebox_hass: 'Jukebox Wortliste',
+  recherche_ok: 'Recherchen', recherche_leer: 'Recherche ohne Treffer', recherche_limit: 'Recherche-Limit',
+  recherche_fehler: 'Recherche-Fehler', recherche_ungueltig: 'Recherche abgelehnt',
+  recherche_gesperrt: 'Recherche gesperrt (nach Handlung)',
 };
 const AI_REPLY_KINDS = [
   ['theft', 'Bei Prompt-Klau / Jailbreak'],
@@ -1488,6 +1491,7 @@ async function renderAi(page) {
     ['birthdayLookup', 'Darf bei Erwähnungen eingetragene Geburtstage nachschlagen (nur Tag und Monat, nie Jahr oder Alter)'],
     ['liveLookup', 'Darf bei Erwähnungen nachsehen, ob der Twitch-Kanal gerade live ist (Titel und Spiel; braucht die Twitch-Zugangsdaten)'],
     ['jukebox', 'Jukebox: Wünscht sich jemand einen Song, sucht der Bot ihn auf YouTube und postet den Link (Discord zeigt den Player). Nur in den Kanälen unten, braucht YOUTUBE_API_KEY'],
+    ['research', 'Recherche: Bei Sachfragen darf der Bot im Web nachschlagen, aber nur auf den Seiten unter „Recherche“. Ohne Seiten auf der Liste passiert nichts'],
     ['memberSearch', 'Ziele auch per Namen suchen: „stups mal den m0og an“ klappt ohne @, und auf Wunsch pingt die Antwort genau eine Person an („ping mal den m0og an“). Nur Leute, die den Kanal sehen; bei mehreren Treffern fragt der Bot nach'],
   ]) {
     const box = el('input', { type: 'checkbox', id: 'ai-' + key, checked: settings[key] });
@@ -1556,6 +1560,27 @@ async function renderAi(page) {
   who.append(note('Beschreibe, wie der Bot klingt: Charakter, Humor, Lieblingsthemen, Running Gags, was er über den Server weiß. Beschreiben statt vorsagen: „Du bist frech und liebst Pizza“ ist besser als fertige Beispielsätze, die er dann wiederholt. Die Sicherheitsregeln (Rolle bleibt fest, Anweisungen bleiben geheim, keine Links/Pings, keine erfundenen Fakten) stehen fest im Code und gelten immer — auch wenn hier etwas anderes steht.'));
   page.append(who);
 
+  // --- Karte: Server-Wissen ---
+  const know = blockCard(cardTitle('Server-Wissen'));
+  const knowInp = rvTextarea(settings.knowledge ?? '', 'z.B.\nTurniere: jeden Samstag ab 20 Uhr, Anmeldung in #turnier.\nRegel 3: Kein Spam in #allgemein.\nFragen zu Rollen: an die Mods.');
+  knowInp.rows = 12;
+  know.append(counterLabel('Was der Bot über den Server weiß (Fakten, Regeln, Termine, häufige Fragen)', knowInp, limits.knowledge), knowInp);
+  know.append(note('Fragt jemand etwas, das hier steht, antwortet der Bot damit statt „weiß ich nicht“. Nur ihr schreibt hier; der Bot liest es nur und kann es nie ändern, auch nicht auf Bitte im Chat. Es geht bei jeder Erwähnung mit an die KI, also nichts Geheimes eintragen: Was hier steht, kann der Bot im Kanal weitersagen. Links schreibt er nicht ab. Kurze Stichpunkte reichen; je kürzer, desto günstiger.'));
+  page.append(know);
+
+  // --- Karte: Recherche ---
+  const res = blockCard(cardTitle('Recherche'));
+  const domainInp = rvTextarea((settings.researchDomains ?? []).join('\n'), 'de.wikipedia.org\nminecraft.wiki');
+  domainInp.rows = 5; domainInp.style.minHeight = '90px';
+  const researchDaily = el('input', { type: 'number', min: limits.researchDailyLimit[0], max: limits.researchDailyLimit[1], step: 1, value: settings.researchDailyLimit });
+  res.append(
+    el('label', {}, `Freigegebene Seiten — eine Domain pro Zeile, höchstens ${limits.researchDomains} (Unterseiten zählen mit)`), domainInp,
+    el('label', {}, 'Recherchen pro Tag insgesamt'), researchDaily,
+  );
+  if (status.research) res.append(note(`Heute ${status.research.used} von ${status.research.limit} Recherchen verbraucht.`));
+  res.append(note('Der Bot sucht nur auf diesen Seiten, und zwar in einem eigenen Schritt ohne Zugriff auf Befehle, Pings oder die Mitgliederliste. Was von dort kommt, gilt als fremder Text: Nach einer Recherche führt der Bot in derselben Nachricht nichts mehr aus. Er recherchiert nicht zu Personen. Jede Recherche kostet einen KI-Aufruf plus Suchgebühren bei Anthropic und zählt aufs Tageslimit oben. Nimm nur Seiten, denen ihr vertraut — was dort steht, kann der Bot weitererzählen.'));
+  page.append(res);
+
   // --- Karte 3: Limits ---
   const lim = blockCard(cardTitle('Limits (Kosten und Spam)'));
   const num = (value, [min, max]) => el('input', { type: 'number', min, max, step: 1, value });
@@ -1604,6 +1629,8 @@ async function renderAi(page) {
           mentionReplies: switches.mentionReplies.checked, birthday: switches.birthday.checked, live: switches.live.checked,
           birthdayLookup: switches.birthdayLookup.checked, liveLookup: switches.liveLookup.checked,
           memberSearch: switches.memberSearch.checked, jukebox: switches.jukebox.checked,
+          research: switches.research.checked, researchDomains: domainInp.value.split('\n'),
+          researchDailyLimit: Number(researchDaily.value), knowledge: knowInp.value,
           jukeboxUserLimit: Number(jukeUser.value), jukeboxDailyLimit: Number(jukeDaily.value),
           channels: channelIdsInp ? channelIdsInp.value.split('\n') : channelBoxes.filter((b) => b.checked).map((b) => b.dataset.channelId),
           name: nameInp.value, persona: personaInp.value,
