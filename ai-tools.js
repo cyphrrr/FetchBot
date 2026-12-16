@@ -254,6 +254,59 @@ export function streamStatusText(stream, { streamer = '', now = new Date() } = {
   return `${name} ist gerade live.${since}\nTitel: ${title}\nSpiel: ${game}`;
 }
 
+// ---------------------------------------------------------------- Jukebox
+// Musikwunsch -> YouTube-Suche (jukebox.js). Die KI bekommt nummerierte Treffer mit
+// fertigem Link und postet genau einen davon. Erlaubt sind in ihrer Antwort nur Links,
+// die hier geliefert wurden (siehe sanitizeOutput allowedLinks); alles andere fliegt raus.
+export const JUKEBOX_TOOL_NAME = 'jukebox_search';
+
+export const JUKEBOX_TOOL = {
+  name: JUKEBOX_TOOL_NAME,
+  description:
+    'Sucht einen Song auf YouTube, wenn sich jemand ausdrücklich Musik wünscht (Titel, Interpret oder eine Beschreibung ' +
+    'wie "was Ruhiges aus den 80ern"). Liefert wenige Treffer mit Titel, Kanal und Link, oder einen Status, warum es keinen gibt. ' +
+    'Nie ungefragt, höchstens eine Suche pro Nachricht. Spielt nichts ab.',
+  strict: true,
+  input_schema: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description: 'Kurze Suchanfrage für YouTube, z. B. "Interpret Titel" oder bei vagen Wünschen ein paar passende Stichworte. Ohne Link, ohne Anführungszeichen.',
+      },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+};
+
+/**
+ * Ergebnis der Jukebox als Text fürs Modell. result = { status, hits } aus jukebox.search.
+ * Titel und Kanal sind Fremddaten (gesäubert, einzeilig). Der Link kommt nur aus der ID.
+ */
+export function jukeboxResultText(result, videoUrl) {
+  switch (result?.status) {
+    case 'ok': {
+      const lines = result.hits.map((h, i) =>
+        `${i + 1}. ${sanitizeName(h.title, 120)} (Kanal: ${sanitizeName(h.channel, 60)})\n   ${videoUrl(h.id)}`);
+      return `Treffer (wähle den passendsten, poste genau einen dieser Links unverändert):\n${lines.join('\n')}`;
+    }
+    case 'leer':
+      return 'Kein Treffer. Sag das kurz in deinen Worten und schlag vor, den Wunsch anders zu formulieren. Poste keinen Link.';
+    case 'limit_person':
+      return 'Nicht gesucht: Diese Person hat heute schon genug Musikwünsche frei gehabt (Tageslimit pro Person). Sag das kurz in deinen Worten; morgen geht wieder was. Poste keinen Link.';
+    case 'limit_tag':
+    case 'kontingent':
+      return 'Nicht gesucht: Die Jukebox hat für heute ihr Kontingent aufgebraucht. Sag das kurz in deinen Worten; morgen geht wieder was. Poste keinen Link.';
+    case 'ungueltig':
+      return 'Nicht gesucht: Zu diesem Wunsch wird nicht gesucht. Sag das kurz in deinen Worten. Poste keinen Link.';
+    case 'schon_gesucht':
+      return 'Nicht gesucht: Höchstens eine Suche pro Nachricht, es wurde schon gesucht. Nimm einen Treffer von vorhin oder poste keinen Link.';
+    default:
+      return 'Suche gerade nicht möglich. Sag das kurz in deinen Worten. Poste keinen Link.';
+  }
+}
+
 const WEEKDAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 
 /** Tage zwischen heute und dem Geburtstag "MM-DD" im Jahr year (negativ = liegt zurück). 29.02. in Nicht-Schaltjahren -> 28.02. */

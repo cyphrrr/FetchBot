@@ -6,7 +6,7 @@
 //   Wortliste (Hass, Beleidigung)          -> neutrale Antwort + Abkühlpause
 //   Prompt-Klau / Jailbreak-Muster         -> fester Konter, das Modell sieht die Frage nie
 //   Leak-Erkennung auf Antworten           -> 6-Wort-Überlappung + verräterische Begriffe
-//   Ausgabe säubern                        -> keine Pings, keine Links, Länge gekappt
+//   Ausgabe säubern                        -> keine Pings, keine Links (außer Jukebox-Treffern), Länge gekappt
 //
 // Reine Funktionen (bis auf die Wortliste, die eine Datei liest) — gut testbar.
 import { existsSync, readFileSync, writeFileSync, statSync, renameSync } from 'node:fs';
@@ -240,8 +240,9 @@ export function sanitizeName(text, max = AI_NAME_MAX) {
  * keine User-/Rollen-/Kanal-Erwähnungen, keine Links, Länge gekappt.
  * (allowedMentions verhindert Pings ohnehin — das hier verhindert auch den Text.)
  */
-export function sanitizeOutput(text, max = AI_MAX_OUTPUT) {
-  let out = String(text ?? '')
+export function sanitizeOutput(text, max = AI_MAX_OUTPUT, { allowedLinks = null } = {}) {
+  const { text: masked, link } = maskAllowedLink(String(text ?? ''), allowedLinks);
+  let out = masked
     .replace(/\r\n?/g, '\n')
     .replace(CONTROL, '')
     .replace(/@(everyone|here)\b/gi, '$1')
@@ -256,7 +257,33 @@ export function sanitizeOutput(text, max = AI_MAX_OUTPUT) {
     const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
     out = (end > max / 2 ? cut.slice(0, end + 1) : cut.trimEnd() + ' …');
   }
-  return closeCodeBlock(out);
+  out = closeCodeBlock(out);
+  // Platzhalter zurück in den freigegebenen Link (wurde er weggekappt, fehlt er eben).
+  return link ? out.replace(LINK_TOKEN, link) : out;
+}
+
+// ---------------------------------------------------------------- Freigegebene Links (Jukebox)
+// Die Jukebox liefert Links der Form https://www.youtube.com/watch?v=<ID>. Nur genau diese,
+// und nur, wenn die ID in DIESER Antwort vom Werkzeug kam, überleben die Ausgabeprüfung —
+// höchstens einer pro Antwort. Erfundene IDs, andere Schreibweisen (youtu.be, &t=…) und alle
+// übrigen Links löscht sanitizeOutput wie bisher.
+const LINK_TOKEN = ''; // Zeichen aus dem privaten Bereich: übersteht alle Filter oben
+const ALLOWED_LINK = /https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_\-&=?#%/])/g;
+
+/** Ersetzt den ersten freigegebenen Link durch einen Platzhalter. allowedLinks: Set von URLs. */
+function maskAllowedLink(text, allowedLinks) {
+  const clean = text.replaceAll(LINK_TOKEN, '');
+  if (!allowedLinks?.size) return { text: clean, link: null };
+  let link = null;
+  // <url> unterdrückt in Discord die Vorschau: die spitzen Klammern weg, der Player soll erscheinen.
+  const out = clean
+    .replace(/<(https:\/\/www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11})>/g, '$1')
+    .replace(ALLOWED_LINK, (m) => {
+      if (link || !allowedLinks.has(m)) return m; // bleibt stehen und wird unten gelöscht
+      link = m;
+      return LINK_TOKEN;
+    });
+  return { text: out, link };
 }
 
 // Codeblöcke (```…```) behalten ihre Leerzeichen, sonst zerfällt ASCII-Art.

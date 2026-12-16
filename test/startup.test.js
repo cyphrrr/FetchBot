@@ -114,6 +114,7 @@ test('Start mit allem: Twitch, Panel, Brücke, KI, Geburtstagskanal', { timeout:
     TWITCH_REDIRECT_URI: 'http://localhost/twitch/callback',
     ADMIN_PASSWORD: 'fake-admin-password',
     ANTHROPIC_API_KEY: 'sk-ant-fake',
+    YOUTUBE_API_KEY: 'yt-fake',
     BIRTHDAY_CHANNEL_ID: '123456789012345678',
   }, [READY, '[admin] Panel lauscht auf Port']);
   // Gültige Redirect-URI -> Brücke verfügbar; keine Beschwerde darüber.

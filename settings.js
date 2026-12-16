@@ -308,7 +308,7 @@ export function normalizeBirthdaySettings(raw) {
 }
 
 // --- KI-Stimme (optional, braucht ANTHROPIC_API_KEY) ---
-// { mentionReplies, birthday, live, name, persona, perMinute, cooldownSeconds,
+// { mentionReplies, birthday, live, ..., jukebox, jukeboxUserLimit, jukeboxDailyLimit, name, persona, perMinute, cooldownSeconds,
 //   dailyLimit, replies: { theft, hate, tooLong, error } }
 // Standard: alles aus — erst im Panel einschalten. name leer = Discord-Name des Bots.
 // Persona und eigene Konter sind Ton und Charakter; die festen Regeln stehen im
@@ -316,8 +316,11 @@ export function normalizeBirthdaySettings(raw) {
 export const AI_LIMITS = {
   name: 40, persona: PERSONA_MAX, reply: 200, replies: 20, channels: 50,
   perMinute: [1, 30], cooldownSeconds: [0, 600], dailyLimit: [1, 100_000],
+  jukeboxUserLimit: [1, 1000], jukeboxDailyLimit: [1, 10_000],
 };
-export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200 };
+// Jukebox: eine YouTube-Suche kostet 100 Einheiten, das Standard-Kontingent sind 10.000
+// am Tag (rund 100 Suchen). 90 lässt Luft; wer mehr Kontingent hat, stellt höher.
+export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200, jukeboxUserLimit: 10, jukeboxDailyLimit: 90 };
 
 const intIn = (v, [min, max], fallback) => {
   const n = Number(v);
@@ -356,6 +359,11 @@ export function normalizeAiSettings(raw) {
     // Darf die KI ein Ziel per Namen in der Mitgliederliste suchen (ohne @) und auf Wunsch
     // genau eine Person aus der Zielliste in ihrer Antwort anpingen?
     memberSearch: a.memberSearch === true,
+    // Jukebox: Musikwünsche per YouTube-Suche (braucht YOUTUBE_API_KEY). Nur in Kanälen,
+    // in denen der KI-Chat ohnehin antwortet. Limits zählen nur echte API-Suchen.
+    jukebox: a.jukebox === true,
+    jukeboxUserLimit: intIn(a.jukeboxUserLimit, AI_LIMITS.jukeboxUserLimit, AI_DEFAULTS.jukeboxUserLimit),
+    jukeboxDailyLimit: intIn(a.jukeboxDailyLimit, AI_LIMITS.jukeboxDailyLimit, AI_DEFAULTS.jukeboxDailyLimit),
     name: str(a.name, AI_LIMITS.name).replace(/[\r\n"]/g, ''),
     persona: typeof a.persona === 'string' ? cleanPersona(a.persona) : DEFAULT_PERSONA,
     perMinute: intIn(a.perMinute, AI_LIMITS.perMinute, AI_DEFAULTS.perMinute),

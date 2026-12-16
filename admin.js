@@ -189,6 +189,24 @@ ${ok ? `<script>setTimeout(function(){location.href=${JSON.stringify(target)}},1
  *     postPrompt(channelId) — Eintrage-Nachricht mit Knopf posten (ersetzt die
  *                     alte); gibt {channel, messageId}; wirft 400/503 (async)
  */
+/**
+ * Router für /api/jukebox. jukebox = { getState, clearCache } oder fehlt (alte Aufrufer) -> 503.
+ * getState liefert auch ohne YOUTUBE_API_KEY etwas: { available: false, missingEnv }.
+ */
+function jukeboxRouter(jukebox) {
+  const router = express.Router();
+  router.use((_req, res, next) => (jukebox ? next() : res.status(503).json({ error: 'Jukebox ist nicht verfügbar' })));
+  router.get('/', (_req, res) => res.json(jukebox.getState()));
+  router.delete('/cache', (_req, res) => {
+    try {
+      res.json({ ok: true, removed: jukebox.clearCache() });
+    } catch (err) {
+      res.status(err.httpStatus || 400).json({ error: err.message });
+    }
+  });
+  return router;
+}
+
 export function createAdminServer(ctx) {
   const app = express();
   const limiter = makeLimiter();
@@ -585,7 +603,7 @@ export function createAdminServer(ctx) {
     try {
       const b = req.body ?? {};
       const pick = {};
-      for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch', 'channels', 'name', 'persona', 'perMinute', 'cooldownSeconds', 'dailyLimit', 'replies', 'wordList']) {
+      for (const key of ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch', 'jukebox', 'jukeboxUserLimit', 'jukeboxDailyLimit', 'channels', 'name', 'persona', 'perMinute', 'cooldownSeconds', 'dailyLimit', 'replies', 'wordList']) {
         if (b[key] !== undefined) pick[key] = b[key];
       }
       res.json({ ok: true, settings: ctx.ai.setSettings(pick) });
@@ -602,6 +620,10 @@ export function createAdminServer(ctx) {
       res.status(err.httpStatus || 500).json({ error: err.message });
     }
   });
+
+  // --- API: Jukebox (Status + Zwischenspeicher) ---
+  // Schalter und Limits speichert PUT /api/ai (wie die übrigen KI-Funktionen).
+  app.use('/api/jukebox', jukeboxRouter(ctx.jukebox));
 
   // JSON-Parse-Fehler sauber als 400 statt als HTML-Fehlerseite.
   app.use((err, _req, res, _next) => {

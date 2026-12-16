@@ -36,6 +36,7 @@ Ein kleiner Discord-Bot mit Browser-Admin-Panel:
 | Clip-Feed (neue Twitch-Clips) | `TWITCH_CLIENT_ID/SECRET` + Panel (kein Twitch-Login, keine Scopes) |
 | Chat-Brücke Twitch ↔ Discord | `/live`-Werte + `TWITCH_REDIRECT_URI` + Panel + **Message Content Intent** + Twitch-Bot-Account |
 | KI-Stimme (Erwähnungen, Geburtstage, Live-Satz) | `ANTHROPIC_API_KEY` + Panel (pro Funktion einschalten) |
+| Jukebox (Musikwünsche im KI-Chat) | `ANTHROPIC_API_KEY` + `YOUTUBE_API_KEY` + Panel |
 
 ## Schnellstart
 
@@ -94,6 +95,8 @@ Alles über Umgebungsvariablen — die kommentierte Liste steht in
 | `TWITCH_REDIRECT_URI` | Schaltet die Chat-Brücke frei (OAuth-Rücksprung des Panels, z.B. `https://bot.example.de/twitch/callback`). |
 | `NOTIFY_TOKEN` | Gesetzt = `/notify` verlangt Header `X-Notify-Token`. |
 | `BIRTHDAY_CHANNEL_ID` | Kanal für Geburtstagsgrüße, solange im Panel keiner gewählt ist. |
+| `ANTHROPIC_API_KEY` / `AI_MODEL` | Schaltet die KI-Stimme frei (siehe unten). |
+| `YOUTUBE_API_KEY` | Schaltet die Jukebox im KI-Chat frei (siehe „Jukebox“). |
 | `TZ` | Zeitzone des Geburtstagskalenders (Default `Europe/Berlin` über compose). |
 | `HTTP_PORT` | Interner Notify-/Health-Port (steuert auch das Port-Mapping). |
 | `BOT_CONTAINER_NAME` | Container-Name (compose); umbenennen für mehrere Instanzen. |
@@ -466,6 +469,65 @@ Speicher; nach einem Neustart lassen sich ältere Nachrichten nicht mehr synchro
 Log-Präfixe: `[brücke]` und `[twitch-auth]`; das Panel zeigt Verbindung, Zähler und letzten
 Fehler.
 
+## Optional: Jukebox (Musikwünsche im KI-Chat)
+
+Mitglieder wünschen sich in einer KI-Unterhaltung Musik: „@Bot spiel 99 Luftballons“, „@Bot
+was Ruhiges aus den 80ern“. Die KI formuliert daraus eine Suchanfrage, ruft das Werkzeug
+`jukebox_search` auf, wählt aus höchstens 5 Treffern den passendsten und postet dessen Link
+(`https://www.youtube.com/watch?v=…`) mit einem kurzen Satz in der Stimme des Bots. Discord
+bettet den Player selbst ein. Es gibt **keinen Slash-Befehl**, der Bot legt nie von sich aus
+auf, geht in keinen Sprachkanal und lädt nichts herunter.
+
+### Einrichtung
+
+1. In der [Google Cloud Console](https://console.cloud.google.com/) ein Projekt anlegen
+   (oder ein vorhandenes wählen).
+2. **APIs & Dienste → Bibliothek** → **YouTube Data API v3** suchen → **Aktivieren**.
+3. **APIs & Dienste → Anmeldedaten → Anmeldedaten erstellen → API-Schlüssel**.
+4. Schlüssel bearbeiten → **API-Einschränkungen → Schlüssel einschränken** → nur
+   *YouTube Data API v3* anhaken → speichern. (Kein OAuth, kein Zustimmungsbildschirm nötig:
+   die Suche liest nur öffentliche Daten.)
+5. In die `.env` als `YOUTUBE_API_KEY=…` eintragen und den Container neu starten.
+6. Panel → **KI-Stimme** → **Jukebox** anhaken (Standard: aus) → speichern.
+
+Ohne Schlüssel (oder ohne `ANTHROPIC_API_KEY`) ist die Funktion aus, und die KI bekommt das
+Werkzeug gar nicht angeboten. Im Startlog steht dann
+`[jukebox] nicht verfügbar — fehlt: YOUTUBE_API_KEY`, sonst
+`[jukebox] verfügbar — an` bzw. `aus (im Panel einschalten)`.
+
+### Verhalten
+
+- Nur dort, wo der KI-Chat ohnehin antwortet: Antwort auf Erwähnungen an und nur in den für
+  die KI-Stimme angehakten Kanälen. Alle KI-Limits (pro Minute, Abstand, Tageslimit) gelten
+  wie gewohnt.
+- Suche: nur das offizielle `search.list` — Videos, Kategorie Musik, nur einbettbare,
+  Region DE, SafeSearch moderat. Keine inoffiziellen Such- oder Scraping-Bibliotheken.
+- **Die KI kann nur Links posten, die das Werkzeug in genau dieser Antwort geliefert hat.**
+  Der Ausgabefilter lässt genau einen Link der Form `https://www.youtube.com/watch?v=<ID>`
+  stehen, dessen ID vom Werkzeug kam, und entfernt wie bisher alle anderen Links (erfundene
+  IDs, `youtu.be`, Zusatzparameter, andere Seiten).
+- Kein Treffer, Limit erreicht oder Kontingent leer → das Werkzeug meldet einen klaren
+  Status, und die KI sagt das in ihrer Rolle, statt zu schweigen oder einen Link zu erfinden.
+- Regeln und Filter der KI-Stimme gelten auch für Musikwünsche: Die Wortliste prüft den
+  Wunsch, die Suchanfrage, die Treffer-Titel und die Antwort; Treffer, deren Titel oder
+  Kanal sie trifft, fallen raus.
+
+### Kontingent schonen
+
+Eine Suche kostet 100 der 10.000 freien Einheiten pro Tag (≈ 100 Suchen).
+
+- **Zwischenspeicher** in `data/jukebox.json`: Derselbe Wunsch (normalisiert:
+  Groß-/Kleinschreibung, Leerzeichen) liefert die gespeicherten Treffer ohne neue Suche —
+  Treffer 30 Tage, „kein Treffer“ 1 Tag, höchstens 500 Einträge. Das Panel zeigt die Größe
+  und kann ihn leeren.
+- **Limits** (Panel → KI-Stimme → Limits): Suchen **pro Mitglied und Tag** (Standard 10) und
+  **pro Tag für die ganze Instanz** (Standard 90). Gezählt werden nur echte API-Suchen;
+  Treffer aus dem Zwischenspeicher sind frei. Die Zähler liegen in `data/jukebox.json` und
+  überleben einen Neustart.
+- Der Tag wechselt um Mitternacht **Pacific Time**, wie das Kontingent bei Google. Nach einer
+  `quotaExceeded`-Antwort sucht der Bot bis dahin nicht mehr.
+- Höchstens eine Suche pro Nachricht. Der API-Schlüssel wird nie geloggt.
+
 ## Tests
 
 ```bash
@@ -477,13 +539,18 @@ gegen ein simuliertes Twitch und Discord (ohne Netzwerk) sowie die Brücken-API 
 `test/clip-feed.test.js` prüft den Clip-Feed mit gefälschter Uhr: Deduplizierung (auch über
 Neustarts), Verzögerung samt gelöschter Clips, Erstaktivierung und Fehlerfälle.
 
+`test/jukebox.test.js` prüft die Jukebox mit einem Fake-`fetch` (nie die echte API):
+Parameter der Anfrage, Zwischenspeicher und Ablauf, beide Limits und den Tageswechsel,
+Kontingent-, HTTP- und Netzwerkfehler, Speichern über Neustarts, den Link-Filter und das
+Werkzeug im Ablauf der KI.
+
 `test/startup.test.js` ist ein Starttest: Er startet `node index.js` als echten Prozess
 mit Fake-Zugangsdaten und einem temporären Datenverzeichnis und wartet auf
 `[http] Endpoint lauscht auf Port`. Diese Zeile erscheint erst, wenn der gesamte
 Top-Level-Code durchgelaufen ist; ein `ReferenceError`, `TypeError`, `SyntaxError` oder ein
 fehlendes Modul beim Start macht den Test rot. Er läuft zweimal: nur mit
 `DISCORD_BOT_TOKEN` und mit allen optionalen Funktionen (Twitch, Panel, Chat-Brücke,
-KI-Stimme, Geburtstagskanal). Der Discord-Login mit dem Fake-Token scheitert danach
+KI-Stimme, Jukebox, Geburtstagskanal). Der Discord-Login mit dem Fake-Token scheitert danach
 erwartbar; Netzwerk ist nicht nötig. Nicht abgedeckt sind Fehler in Event-Handlern und
 Callbacks, die erst später laufen (z. B. nach dem Discord-Login).
 
