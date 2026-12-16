@@ -242,12 +242,13 @@ export function sanitizeName(text, max = AI_NAME_MAX) {
  */
 export function sanitizeOutput(text, max = AI_MAX_OUTPUT) {
   let out = String(text ?? '')
+    .replace(/\r\n?/g, '\n')
     .replace(CONTROL, '')
     .replace(/@(everyone|here)\b/gi, '$1')
     .replace(/<(@[!&]?|#)\d+>/g, '')
     .replace(/\b(?:https?:\/\/|www\.)\S+/gi, '')
-    .replace(/discord\.gg\/\S+/gi, '')
-    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/discord\.gg\/\S+/gi, '');
+  out = collapseOutsideCode(out)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   if (out.length > max) {
@@ -255,7 +256,24 @@ export function sanitizeOutput(text, max = AI_MAX_OUTPUT) {
     const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
     out = (end > max / 2 ? cut.slice(0, end + 1) : cut.trimEnd() + ' …');
   }
-  return out;
+  return closeCodeBlock(out);
+}
+
+// Codeblöcke (```…```) behalten ihre Leerzeichen, sonst zerfällt ASCII-Art.
+// Ein nicht geschlossener Block läuft bis zum Textende.
+const CODE_BLOCK = /(```[\s\S]*?(?:```|$))/;
+
+/** Mehrfache Leerzeichen/Tabs nur außerhalb von Codeblöcken zusammenfassen; Tabs im Block werden Leerzeichen. */
+function collapseOutsideCode(text) {
+  return text.split(CODE_BLOCK)
+    .map((part, i) => (i % 2 ? part.replace(/\t/g, '    ') : part.replace(/[ \t]{2,}/g, ' ')))
+    .join('');
+}
+
+/** Ungerade Zahl von ``` (offen gelassen oder beim Kappen abgeschnitten): Block schließen. */
+function closeCodeBlock(text) {
+  const fences = text.match(/```/g)?.length ?? 0;
+  return fences % 2 ? `${text.trimEnd()}\n\`\`\`` : text;
 }
 
 // ---------------------------------------------------------------- Ratenbegrenzung
