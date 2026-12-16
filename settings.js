@@ -6,7 +6,8 @@ import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { parseEmoji } from './emoji.js';
 import { REPLY_KINDS } from './ai-guard.js';
-import { cleanPersona, DEFAULT_PERSONA, PERSONA_MAX } from './ai-prompt.js';
+import { cleanPersona, DEFAULT_PERSONA, PERSONA_MAX, cleanKnowledge, KNOWLEDGE_MAX } from './ai-prompt.js';
+import { normalizeResearchDomain, RESEARCH_DOMAINS_MAX } from './ai-tools.js';
 
 export const MENTION_OFF = 'off';
 export const MENTION_EVERYONE = 'everyone';
@@ -317,10 +318,11 @@ export const AI_LIMITS = {
   name: 40, persona: PERSONA_MAX, reply: 200, replies: 20, channels: 50,
   perMinute: [1, 30], cooldownSeconds: [0, 600], dailyLimit: [1, 100_000],
   jukeboxUserLimit: [1, 1000], jukeboxDailyLimit: [1, 10_000],
+  knowledge: KNOWLEDGE_MAX, researchDomains: RESEARCH_DOMAINS_MAX, researchDailyLimit: [1, 1000],
 };
 // Jukebox: eine YouTube-Suche kostet 100 Einheiten, das Standard-Kontingent sind 10.000
 // am Tag (rund 100 Suchen). 90 lässt Luft; wer mehr Kontingent hat, stellt höher.
-export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200, jukeboxUserLimit: 10, jukeboxDailyLimit: 90 };
+export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200, jukeboxUserLimit: 10, jukeboxDailyLimit: 90, researchDailyLimit: 30 };
 
 const intIn = (v, [min, max], fallback) => {
   const n = Number(v);
@@ -340,6 +342,12 @@ function normalizeAiReplies(raw) {
 /** Kanal-IDs (Discord-Snowflakes), ohne Doppelte; alles andere fliegt still raus. */
 function normalizeAiChannels(raw) {
   return [...new Set(toLines(raw).filter((id) => /^\d{17,20}$/.test(id)))].slice(0, AI_LIMITS.channels);
+}
+
+/** Freigabeliste der Recherche: nur gültige Hostnamen, ohne Doppelte; der Rest fliegt still raus. */
+export function normalizeResearchDomains(raw) {
+  const hosts = toLines(raw).map(normalizeResearchDomain).filter(Boolean);
+  return [...new Set(hosts)].slice(0, AI_LIMITS.researchDomains);
 }
 
 /** Prüft/normalisiert die KI-Einstellung. Tolerant (wirft nicht). */
@@ -364,6 +372,13 @@ export function normalizeAiSettings(raw) {
     jukebox: a.jukebox === true,
     jukeboxUserLimit: intIn(a.jukeboxUserLimit, AI_LIMITS.jukeboxUserLimit, AI_DEFAULTS.jukeboxUserLimit),
     jukeboxDailyLimit: intIn(a.jukeboxDailyLimit, AI_LIMITS.jukeboxDailyLimit, AI_DEFAULTS.jukeboxDailyLimit),
+    // Server-Wissen: Fakten vom Team (FAQ, Regeln, Termine), geht bei jeder Erwähnung mit.
+    // Nur das Panel schreibt es; die KI liest es nur.
+    knowledge: typeof a.knowledge === 'string' ? cleanKnowledge(a.knowledge) : '',
+    // Recherche im Web, nur auf Seiten der Freigabeliste (ohne Liste kein Werkzeug).
+    research: a.research === true,
+    researchDomains: normalizeResearchDomains(a.researchDomains),
+    researchDailyLimit: intIn(a.researchDailyLimit, AI_LIMITS.researchDailyLimit, AI_DEFAULTS.researchDailyLimit),
     name: str(a.name, AI_LIMITS.name).replace(/[\r\n"]/g, ''),
     persona: typeof a.persona === 'string' ? cleanPersona(a.persona) : DEFAULT_PERSONA,
     perMinute: intIn(a.perMinute, AI_LIMITS.perMinute, AI_DEFAULTS.perMinute),

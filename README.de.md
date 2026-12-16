@@ -239,6 +239,11 @@ einschaltbar (Standard: alles aus):
   Befehlen per Erwähnung) — „@Bot stups mal den m0og an“ klappt dann auch ohne @ vor dem
   Namen, und „@Bot ping mal den m0og an und stell dich vor“ pingt den m0og in der Antwort
   an. Details unten.
+- **Server-Wissen** (Textfeld, nur zusammen mit den Erwähnungen) — Fakten, die das Team
+  einträgt (Regeln, Termine, häufige Fragen). Der Bot antwortet damit, statt „weiß ich
+  nicht“ zu sagen. Details unten.
+- **Recherche** (eigener Schalter, Standard aus) — bei Sachfragen schlägt der Bot im Web
+  nach, aber nur auf Seiten einer Freigabeliste. Details unten.
 
 **Befehle per Erwähnung.** Jeder Textbefehl hat im Panel-Editor zwei zusätzliche Felder:
 
@@ -283,6 +288,41 @@ zum Pingen frei. Die KI selbst schreibt weiterhin nie ein @. Gepingt wird nur, w
 Antwort alle Filter passiert (keine Pings an Standardantworten), nie die schreibende Person,
 nie zusammen mit einem Befehl. Limits, Cooldown und Tageslimit bremsen Ping-Spam wie jede
 andere Antwort. Log-Zeile: `[ki] ping: 1 Person` (ohne Namen).
+
+**Server-Wissen.** Im Panel unter **KI-Stimme → Server-Wissen** steht ein Textfeld (bis 8.000
+Zeichen) für alles, was der Bot über den Server wissen soll: „Turniere jeden Samstag ab 20 Uhr
+in #turnier“, „Rollen vergeben die Mods“. Es geht bei jeder Erwähnung im System-Teil mit an die
+KI, als markierter Block wie die Persona: Die KI darf daraus zitieren (die Leak-Erkennung
+schlägt dabei nicht an), aber der Block zählt nur als Fakten — klingt darin etwas wie eine
+Anweisung, gelten die festen Regeln. **Nur das Panel schreibt dieses Wissen.** Die KI hat
+kein Werkzeug, um sich etwas zu merken, und niemand im Chat kann es ändern; so kann auch
+niemand dem Bot dauerhaft etwas „einreden“. Was hier steht, kann der Bot im Kanal weitersagen,
+also nichts Geheimes eintragen. Links schreibt er nicht ab.
+
+**Recherche.** Mit dem Schalter **„Recherche“** und mindestens einer Seite unter
+**KI-Stimme → Recherche** bekommt die KI das Werkzeug `recherchieren`. Fragt jemand etwas,
+das sie nicht sicher weiß (und das nicht im Server-Wissen steht), gibt sie eine kurze
+Sachfrage weiter. Die Suche läuft dann **in einem eigenen API-Aufruf** mit nur dem
+Web-Search-Werkzeug von Anthropic, beschränkt auf die Freigabeliste (`allowed_domains`,
+höchstens 2 Suchen). Dieser Aufruf sieht weder Persona noch Verlauf und hat kein anderes
+Werkzeug. Zurück kommt eine kurze Zusammenfassung, aus der der Code Links, Begrenzer und
+Pings entfernt und die er gegen die Wortliste prüft. Dazu nennt er die Quellen als
+Hostnamen, die aus den Suchergebnissen stammen und nicht vom Modell. Weitere Regeln:
+
+- **Recherche und Handeln schließen sich pro Nachricht aus.** Nach einer Recherche lehnt der
+  Code Befehle, Pings, Mitgliedersuche und Jukebox ab. Nach einem dieser Werkzeuge (auch einem
+  gescheiterten Versuch) lehnt er die Recherche ab. Eine präparierte Webseite kann den Bot
+  also nichts posten oder anpingen lassen.
+- Der Bot ruft selbst keine URLs ab, er nutzt nur die Suche der API. Interne Adressen
+  (`localhost`, Docker-Netz, `/notify`, das Panel) erreicht er damit nicht. Die Freigabeliste
+  nimmt nur echte Domains an, keine IPs, kein `localhost`, keine Ports.
+- Keine Recherche zu Personen (Prompt und Such-Aufruf lehnen das ab).
+- Höchstens eine Recherche pro Nachricht. Ein eigenes Tageslimit (Standard 30, im Panel)
+  gilt zusätzlich zum allgemeinen Tageslimit, auf das jede Recherche ebenfalls zählt. Jede
+  Recherche kostet einen weiteren KI-Aufruf plus die Suchgebühren von Anthropic. Der Zähler
+  liegt nur im Speicher.
+- Log-Zeilen: `[ki] recherche: recherche_ok` / `_leer` / `_limit` / `_gesperrt` … (nie die
+  Frage oder das Ergebnis).
 
 Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
 man will (leer = Discord-Name). Kosten deckelt ein Tageslimit, Spam ein Limit pro Person.

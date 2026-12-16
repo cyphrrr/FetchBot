@@ -235,6 +235,10 @@ under **KI-Stimme** (default: all off):
 - **Find targets by name** (extra switch, off by default, only with commands via mention) —
   "@Bot poke m0og" then works without an @ in front of the name, and "@Bot ping m0og and
   introduce yourself" pings m0og in the reply. Details below.
+- **Server knowledge** (text field, only with mention replies) — facts the team enters
+  (rules, dates, FAQs). The bot answers with them instead of "I don't know". Details below.
+- **Research** (extra switch, off by default) — for factual questions the bot looks things
+  up on the web, but only on sites from an allowlist. Details below.
 
 **Commands via mention.** Each text command has two extra fields in the panel editor:
 
@@ -276,6 +280,37 @@ again only picks a number from "Erwähnte Personen" or the search result; the bo
 never writes an @. The ping is only sent if the reply passes all filters (never on canned
 replies), never the author, never together with a command. Rate limits, cooldown and the
 daily cap throttle ping spam like any other reply. Log line: `[ki] ping: 1 Person` (no names).
+
+**Server knowledge.** The panel has a text field under **KI-Stimme → Server-Wissen** (up to
+8,000 characters) for whatever the bot should know about the server. It is sent with every
+mention as a marked block in the system prompt, like the persona: the AI may quote it (the
+leak check does not fire on it), but it counts as facts only — anything in it that reads like
+an instruction loses to the fixed rules. **Only the panel writes this knowledge.** The AI has
+no tool to remember things, and nobody in chat can change it, so nobody can talk the bot into
+a lasting belief. The bot may repeat anything in it in the channel, so keep secrets out.
+Links in it are not copied.
+
+**Research.** With the **Recherche** switch on and at least one site listed under
+**KI-Stimme → Recherche**, the AI gets the tool `recherchieren`. For a question it cannot
+answer confidently (and that is not in the server knowledge), it hands a short factual question
+over. The search then runs **in a separate API call** that has only Anthropic's web search tool,
+limited to the allowlist (`allowed_domains`, at most 2 searches), with no persona, no history and
+no other tools. What comes back is a short summary. The code strips links, delimiters and pings
+from it and checks it against the word list. It also names the sources as hostnames taken from
+the search results, not from the model. Further rules:
+
+- **Research and actions exclude each other per message.** After research, the code refuses
+  commands, pings, member search and the jukebox. After any of those (even a failed attempt),
+  it refuses research. A crafted web page therefore cannot make the bot post or ping anything.
+- The bot fetches no URLs itself, it only uses the API's search. Internal addresses
+  (`localhost`, the Docker network, `/notify`, the panel) are out of reach. The allowlist
+  accepts real domains only: no IPs, no `localhost`, no ports.
+- No research about people (both the prompt and the search call refuse it).
+- At most one research per message. Its own daily limit (default 30, set in the panel) applies
+  on top of the general daily limit, which every research also counts against. Each research
+  costs one more AI call plus Anthropic's search fees. The counter lives in memory only.
+- Log lines: `[ki] recherche: recherche_ok` / `_leer` / `_limit` / `_gesperrt` … (never the
+  question or the result).
 
 Name and personality are set per deployment in the panel (empty name = the Discord bot
 name). A daily cap limits cost, a per-person limit stops spam. The panel shows **counters

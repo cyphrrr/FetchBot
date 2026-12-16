@@ -16,9 +16,9 @@ import {
 } from './settings.js';
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { createJukebox } from './jukebox.js';
-import { commandAllowedMentions } from './ai-tools.js';
+import { commandAllowedMentions, normalizeResearchDomain } from './ai-tools.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
-import { cleanPersona, HISTORY_MAX } from './ai-prompt.js';
+import { cleanPersona, cleanKnowledge, HISTORY_MAX } from './ai-prompt.js';
 import { botMentionKind, mentionText, channelAllowed, mentionTargets, searchMemberTargets } from './ai-mention.js';
 import {
   loadBirthdays, saveBirthdays, validateBirthday, toDateString, formatDate, parseDayKey, ageOn,
@@ -139,7 +139,7 @@ const aiWordList = createWordList(join(dirname(COMMANDS_FILE), 'ai-wortliste.txt
 const liveEnabled = Boolean(TWITCH_CLIENT_ID && TWITCH_CLIENT_SECRET && TWITCH_LOGIN);
 
 /** An/Aus-Schalter der KI im Panel (für Speichern, Panel-Status und Startlog). */
-const AI_SWITCHES = ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch', 'jukebox'];
+const AI_SWITCHES = ['mentionReplies', 'birthday', 'live', 'birthdayLookup', 'liveLookup', 'memberSearch', 'jukebox', 'research'];
 
 // Jukebox: Musikwünsche im KI-Chat per YouTube-Suche. Nur mit beiden Schlüsseln; ob sie
 // antwortet, entscheidet der Panel-Schalter (Standard: aus). Zwischenspeicher und Zähler
@@ -1039,7 +1039,23 @@ function setAiSettings(data) {
     if (persona.length > AI_LIMITS.persona) throw httpError(400, `Persönlichkeit: höchstens ${AI_LIMITS.persona} Zeichen`);
     next.persona = cleanPersona(persona);
   }
-  for (const key of ['perMinute', 'cooldownSeconds', 'dailyLimit', 'jukeboxUserLimit', 'jukeboxDailyLimit']) {
+  if (d.knowledge !== undefined) {
+    const knowledge = String(d.knowledge ?? '');
+    if (knowledge.length > AI_LIMITS.knowledge) throw httpError(400, `Server-Wissen: höchstens ${AI_LIMITS.knowledge} Zeichen`);
+    next.knowledge = cleanKnowledge(knowledge);
+  }
+  if (d.researchDomains !== undefined) {
+    const list = Array.isArray(d.researchDomains) ? d.researchDomains : String(d.researchDomains ?? '').split('\n');
+    const domains = [];
+    for (const raw of list.map((v) => String(v ?? '').trim()).filter(Boolean)) {
+      const host = normalizeResearchDomain(raw);
+      if (!host) throw httpError(400, `Recherche: „${raw.slice(0, 60)}“ ist keine gültige Domain (nur Namen wie de.wikipedia.org, keine IPs, kein localhost, kein Port)`);
+      if (!domains.includes(host)) domains.push(host);
+    }
+    if (domains.length > AI_LIMITS.researchDomains) throw httpError(400, `Recherche: höchstens ${AI_LIMITS.researchDomains} Seiten`);
+    next.researchDomains = domains;
+  }
+  for (const key of ['perMinute', 'cooldownSeconds', 'dailyLimit', 'jukeboxUserLimit', 'jukeboxDailyLimit', 'researchDailyLimit']) {
     if (d[key] === undefined) continue;
     const n = Number(d[key]);
     const [min, max] = AI_LIMITS[key];
