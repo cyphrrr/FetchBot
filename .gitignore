@@ -6,6 +6,9 @@ npm-debug.log
 .env
 .env.*
 !.env.example
+# Im Panel gepflegte Zugangsdaten (ohne Docker landen sie neben commands.json)
+secrets.json
+secrets.json.tmp
 
 # Enthaelt zwar nur ${ENV}-Referenzen, aber sicherheitshalber lokal halten
 .mcp.json
