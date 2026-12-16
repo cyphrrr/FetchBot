@@ -45,6 +45,7 @@ A small Discord bot with a browser admin panel:
 git clone <your-fork-url> bot && cd bot
 cp .env.example .env
 # edit .env — at minimum set DISCORD_BOT_TOKEN (see "Discord setup" below)
+# or set only ADMIN_PASSWORD and enter the token in the panel under "Zugangsdaten"
 docker compose up -d --build
 docker compose logs -f
 ```
@@ -79,25 +80,26 @@ chowned by the container on first start — you don't need to create it by hand.
 ## Configuration
 
 All configuration is via environment variables — see [`.env.example`](.env.example) for
-the annotated list. The essentials:
+the annotated list. Tokens, secrets and IDs (marked 🔑 below) can instead be managed in
+the panel, see [Credentials in the panel](#credentials-in-the-panel). The essentials:
 
 | Variable | Meaning |
 | --- | --- |
-| `DISCORD_BOT_TOKEN` | **Required.** Bot token from the Developer Portal. |
-| `DISCORD_GUILD_ID` | Strongly recommended — without it no slash commands register. |
+| `DISCORD_BOT_TOKEN` 🔑 | **Required** (in .env or the panel). Bot token from the Developer Portal. |
+| `DISCORD_GUILD_ID` 🔑 | Strongly recommended — without it no slash commands register. |
 | `BRAND_NAME` / `BRAND_EMOJI` | Panel title & icon (white-label). Name empty = live bot name. |
 | `EMBED_COLOR` | Accent color of all embeds (hex, e.g. `#5865f2`). |
 | `ADMIN_PASSWORD` | Empty = panel off; set = panel on. |
 | `ADMIN_PORT` / `ADMIN_BIND` | Panel port and bind address (default `127.0.0.1`). |
 | `ADMIN_TRUST_PROXY` | Set to `1` only when behind a reverse proxy. |
-| `DISCORD_CHANNEL_ID` | Target channel for the go-live post (only for `/notify`). |
+| `DISCORD_CHANNEL_ID` 🔑 | Target channel for the go-live post (only for `/notify`). |
 | `MENTION_ROLE_ID` | Start default for the go-live mention (empty / `everyone` / role ID). |
-| `TWITCH_CLIENT_ID/SECRET/LOGIN` | All three for `/live` and the chat bridge; the clip feed only needs ID + secret. |
-| `TWITCH_REDIRECT_URI` | Enables the chat bridge (OAuth callback of the panel, e.g. `https://bot.example.com/twitch/callback`). |
-| `NOTIFY_TOKEN` | If set, `/notify` requires header `X-Notify-Token`. |
-| `BIRTHDAY_CHANNEL_ID` | Birthday greeting channel, used while none is picked in the panel. |
-| `ANTHROPIC_API_KEY` / `AI_MODEL` | Enables the AI voice (see below). |
-| `YOUTUBE_API_KEY` | Enables the jukebox in the AI chat (see "Jukebox"). |
+| `TWITCH_CLIENT_ID/SECRET/LOGIN` 🔑 | All three for `/live` and the chat bridge; the clip feed only needs ID + secret. |
+| `TWITCH_REDIRECT_URI` 🔑 | Enables the chat bridge (OAuth callback of the panel, e.g. `https://bot.example.com/twitch/callback`). |
+| `NOTIFY_TOKEN` 🔑 | If set, `/notify` requires header `X-Notify-Token`. |
+| `BIRTHDAY_CHANNEL_ID` 🔑 | Birthday greeting channel, used while none is picked in the panel. |
+| `ANTHROPIC_API_KEY` 🔑 / `AI_MODEL` | Enables the AI voice (see below). |
+| `YOUTUBE_API_KEY` 🔑 | Enables the jukebox in the AI chat (see "Jukebox"). |
 | `TZ` | Time zone for the birthday calendar (default `Europe/Berlin` via compose). |
 | `HTTP_PORT` | Internal notify/health port (also drives the compose port mapping). |
 | `BOT_CONTAINER_NAME` | Container name (compose); rename to run several instances. |
@@ -123,6 +125,31 @@ attempts. **Reaching it** — the panel binds to `127.0.0.1` by default:
 New modules plug in via the `MODULES` block in `public/admin.html` (frontend) and a
 router under `/api/<module>` in `admin.js` (backend); auth and CSRF then apply
 automatically.
+
+### Credentials in the panel
+
+Under **🔑 Zugangsdaten** you can enter every value marked 🔑 instead of editing `.env`
+by hand. They are stored in `data/secrets.json` (readable by the bot user only, `0600`).
+
+- **`.env` wins.** A non-empty value there locks the panel field. To move it into the
+  panel, clear the line in `.env` and restart the container. Empty `KEY=` lines from
+  `.env.example` lock nothing.
+- **Secrets are never shown again**, only masked (`••••abcd`). To change one, type the
+  new value; empty fields stay unchanged.
+- **"Testen"** checks the bot token, guild ID, Twitch app, Twitch channel, Claude and
+  YouTube keys against the real service — before you restart.
+- **Changes take effect after "Bot neu starten".** The button exits the process and
+  Docker restarts it via `restart: unless-stopped`; log in again afterwards. Without
+  Docker (`npm start`) you have to start the bot yourself.
+- **Setup mode:** if the bot token is missing or Discord rejects it (or a privileged
+  intent is not enabled), only the panel keeps running and opens the credentials page —
+  no crash loop. Requires `ADMIN_PASSWORD`.
+- **`.env` only:** `ADMIN_PASSWORD` (the key to the panel itself), ports, `ADMIN_BIND`,
+  `ADMIN_TRUST_PROXY`, `TZ` and the container name — partly read by
+  `docker-compose.yml` already.
+
+Anyone who gets into the panel can swap the bot token, so use a long password (the panel
+warns below 12 characters).
 
 ## Text slash-commands
 
@@ -584,6 +611,7 @@ Nothing is hardwired to a specific brand:
 - The `/notify` endpoint has no auth by design and is bound to the Docker gateway only;
   set `NOTIFY_TOKEN` if you expose it more widely.
 - Never commit your `.env` — it is git-ignored, and `.env.example` holds only placeholders.
+  The same goes for `data/secrets.json` (credentials entered in the panel).
 - Put TLS in front of the admin panel for any non-localhost access.
 
 ## License

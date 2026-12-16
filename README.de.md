@@ -44,6 +44,7 @@ Ein kleiner Discord-Bot mit Browser-Admin-Panel:
 git clone <deine-fork-url> bot && cd bot
 cp .env.example .env
 # .env bearbeiten — mindestens DISCORD_BOT_TOKEN setzen (siehe "Discord-Setup")
+# oder nur ADMIN_PASSWORD setzen und den Token im Panel unter "Zugangsdaten" eintragen
 docker compose up -d --build
 docker compose logs -f
 ```
@@ -78,25 +79,27 @@ ersten Start selbst an und setzt die Rechte — du musst es **nicht** von Hand e
 ## Konfiguration
 
 Alles über Umgebungsvariablen — die kommentierte Liste steht in
-[`.env.example`](.env.example). Das Wichtigste:
+[`.env.example`](.env.example). Tokens, Secrets und IDs (in der Tabelle mit 🔑) lassen
+sich stattdessen auch im Panel pflegen, siehe [Zugangsdaten im Panel](#zugangsdaten-im-panel).
+Das Wichtigste:
 
 | Variable | Bedeutung |
 | --- | --- |
-| `DISCORD_BOT_TOKEN` | **Pflicht.** Token aus dem Developer Portal. |
-| `DISCORD_GUILD_ID` | Dringend empfohlen — ohne registrieren sich keine Befehle. |
+| `DISCORD_BOT_TOKEN` 🔑 | **Pflicht** (in der .env oder im Panel). Token aus dem Developer Portal. |
+| `DISCORD_GUILD_ID` 🔑 | Dringend empfohlen — ohne registrieren sich keine Befehle. |
 | `BRAND_NAME` / `BRAND_EMOJI` | Panel-Titel & -Icon (white-label). Name leer = Bot-Name. |
 | `EMBED_COLOR` | Akzentfarbe aller Embeds (Hex, z.B. `#5865f2`). |
 | `ADMIN_PASSWORD` | Leer = Panel aus; gesetzt = Panel an. |
 | `ADMIN_PORT` / `ADMIN_BIND` | Panel-Port und Bind-Adresse (Default `127.0.0.1`). |
 | `ADMIN_TRUST_PROXY` | Nur hinter Reverse Proxy auf `1` setzen. |
-| `DISCORD_CHANNEL_ID` | Ziel-Channel des Live-Posts (nur für `/notify`). |
+| `DISCORD_CHANNEL_ID` 🔑 | Ziel-Channel des Live-Posts (nur für `/notify`). |
 | `MENTION_ROLE_ID` | Start-Default der Live-Mention (leer / `everyone` / Rollen-ID). |
-| `TWITCH_CLIENT_ID/SECRET/LOGIN` | Für `/live` und die Chat-Brücke alle drei; der Clip-Feed braucht nur ID + Secret. |
-| `TWITCH_REDIRECT_URI` | Schaltet die Chat-Brücke frei (OAuth-Rücksprung des Panels, z.B. `https://bot.example.de/twitch/callback`). |
-| `NOTIFY_TOKEN` | Gesetzt = `/notify` verlangt Header `X-Notify-Token`. |
-| `BIRTHDAY_CHANNEL_ID` | Kanal für Geburtstagsgrüße, solange im Panel keiner gewählt ist. |
-| `ANTHROPIC_API_KEY` / `AI_MODEL` | Schaltet die KI-Stimme frei (siehe unten). |
-| `YOUTUBE_API_KEY` | Schaltet die Jukebox im KI-Chat frei (siehe „Jukebox“). |
+| `TWITCH_CLIENT_ID/SECRET/LOGIN` 🔑 | Für `/live` und die Chat-Brücke alle drei; der Clip-Feed braucht nur ID + Secret. |
+| `TWITCH_REDIRECT_URI` 🔑 | Schaltet die Chat-Brücke frei (OAuth-Rücksprung des Panels, z.B. `https://bot.example.de/twitch/callback`). |
+| `NOTIFY_TOKEN` 🔑 | Gesetzt = `/notify` verlangt Header `X-Notify-Token`. |
+| `BIRTHDAY_CHANNEL_ID` 🔑 | Kanal für Geburtstagsgrüße, solange im Panel keiner gewählt ist. |
+| `ANTHROPIC_API_KEY` 🔑 / `AI_MODEL` | Schaltet die KI-Stimme frei (siehe unten). |
+| `YOUTUBE_API_KEY` 🔑 | Schaltet die Jukebox im KI-Chat frei (siehe „Jukebox“). |
 | `TZ` | Zeitzone des Geburtstagskalenders (Default `Europe/Berlin` über compose). |
 | `HTTP_PORT` | Interner Notify-/Health-Port (steuert auch das Port-Mapping). |
 | `BOT_CONTAINER_NAME` | Container-Name (compose); umbenennen für mehrere Instanzen. |
@@ -122,6 +125,32 @@ eine Minute. **Zugriff** — das Panel bindet standardmäßig an `127.0.0.1`:
 Neue Module docken über den `MODULES`-Block in `public/admin.html` (Frontend) und einen
 Router unter `/api/<modul>` in `admin.js` (Backend) an — Auth und CSRF gelten dann
 automatisch.
+
+### Zugangsdaten im Panel
+
+Unter **🔑 Zugangsdaten** lassen sich alle mit 🔑 markierten Werte eintragen, statt sie
+von Hand in die `.env` zu schreiben. Sie landen in `data/secrets.json` (nur für den
+Bot-User lesbar, `0600`).
+
+- **Die `.env` hat Vorrang.** Steht ein Wert dort (nicht leer), ist das Panel-Feld
+  gesperrt. Zum Umziehen ins Panel: Zeile in der `.env` leeren, Container neu starten.
+  Leere Zeilen wie `KEY=` aus der `.env.example` sperren nichts.
+- **Secrets werden nie wieder angezeigt**, nur maskiert (`••••abcd`). Zum Ändern einfach
+  den neuen Wert eintragen; leere Felder bleiben unverändert.
+- **„Testen“** prüft Bot-Token, Server-ID, Twitch-App, Twitch-Kanal, Claude- und
+  YouTube-Key direkt beim Dienst — vor dem Neustart.
+- **Änderungen wirken erst nach „Bot neu starten“.** Der Knopf beendet den Prozess,
+  Docker startet ihn über `restart: unless-stopped` neu. Danach neu anmelden. Ohne
+  Docker (`npm start`) musst du den Bot selbst wieder starten.
+- **Setup-Modus:** Fehlt der Bot-Token oder lehnt Discord ihn ab (bzw. fehlt ein
+  privilegierter Intent), läuft nur das Panel weiter und öffnet direkt die Zugangsdaten —
+  kein Crash-Loop. Dafür muss `ADMIN_PASSWORD` gesetzt sein.
+- **Nur in der `.env`** bleiben `ADMIN_PASSWORD` (der Schlüssel zum Panel), Ports,
+  `ADMIN_BIND`, `ADMIN_TRUST_PROXY`, `TZ` und der Containername — die liest teils schon
+  `docker-compose.yml`.
+
+Wer ins Panel kommt, kann damit den Bot-Token austauschen: ein langes Passwort ist
+Pflicht (das Panel warnt unter 12 Zeichen).
 
 ## Text-Slash-Befehle
 
@@ -614,7 +643,7 @@ Nichts ist auf eine bestimmte Marke festgelegt:
 - Der `/notify`-Endpoint hat bewusst keine Auth und bindet nur ans Docker-Gateway; setze
   `NOTIFY_TOKEN`, wenn du ihn weiter öffnest.
 - Niemals die `.env` committen — sie ist git-ignoriert, `.env.example` enthält nur
-  Platzhalter.
+  Platzhalter. Dasselbe gilt für `data/secrets.json` (Zugangsdaten aus dem Panel).
 - Vor das Admin-Panel gehört bei jedem Nicht-localhost-Zugriff TLS.
 
 ## Lizenz

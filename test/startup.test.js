@@ -20,7 +20,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,8 +50,9 @@ function freePort() {
  * der Prozess vorher endet, stderr einen harten JS-Fehler zeigt oder die Zeit
  * abläuft.
  */
-async function startBot(extraEnv, expect) {
+async function startBot(extraEnv, expect, files = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'fetchbot-start-'));
+  for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content);
   const [httpPort, adminPort] = [await freePort(), await freePort()];
   const env = {
     PATH: process.env.PATH,
@@ -119,4 +120,23 @@ test('Start mit allem: Twitch, Panel, Brücke, KI, Geburtstagskanal', { timeout:
   }, [READY, '[admin] Panel lauscht auf Port']);
   // Gültige Redirect-URI -> Brücke verfügbar; keine Beschwerde darüber.
   assert.doesNotMatch(stderr, /TWITCH_REDIRECT_URI ist keine gültige URL/);
+});
+
+test('Setup-Modus: ohne Bot-Token, mit Panel-Passwort läuft nur das Panel', { timeout: TIMEOUT_MS + 5_000 }, async () => {
+  const { stdout } = await startBot({ ADMIN_PASSWORD: 'fake-admin-password' }, [READY, '[admin] Panel lauscht auf Port', '[setup] Kein Bot-Token']);
+  assert.match(stdout, /\[zugang\] gesetzt: nichts/);
+});
+
+test('Ohne Bot-Token und ohne Panel: klarer Abbruch', { timeout: TIMEOUT_MS + 5_000 }, async () => {
+  await assert.rejects(startBot({}, [READY]), (err) => /vorzeitig beendet \(code 1/.test(err.message) && /DISCORD_BOT_TOKEN fehlt/.test(err.message));
+});
+
+test('Bot-Token aus dem Panel (secrets.json); ein .env-Wert gewinnt', { timeout: TIMEOUT_MS + 5_000 }, async () => {
+  const files = { 'secrets.json': JSON.stringify({ DISCORD_BOT_TOKEN: 'panel-fake-token', ANTHROPIC_API_KEY: 'sk-ant-panel' }) };
+  const { stdout } = await startBot({ ANTHROPIC_API_KEY: 'sk-ant-env' }, [READY, '[zugang] gesetzt:'], files);
+  assert.match(stdout, /DISCORD_BOT_TOKEN \(Panel\)/);
+  assert.match(stdout, /ANTHROPIC_API_KEY \(\.env\)/);
+  assert.doesNotMatch(stdout, /\[setup\]/);
+  // Werte selbst tauchen nie im Log auf.
+  assert.doesNotMatch(stdout, /panel-fake-token|sk-ant-/);
 });

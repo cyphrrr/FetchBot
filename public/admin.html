@@ -72,7 +72,7 @@
   dialog::backdrop { background: rgba(0, 0, 0, .6); }
   dialog h3 { margin-bottom: 18px; }
   label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 4px; }
-  input[type=text], input[type=number], textarea, select {
+  input[type=text], input[type=password], input[type=number], textarea, select {
     width: 100%; padding: 9px 11px; background: var(--bg); color: var(--text);
     border: 1px solid var(--border); border-radius: var(--radius); font: inherit;
   }
@@ -224,6 +224,7 @@ const MODULES = [
   { id: 'clips', title: 'Clips', icon: '🎬', render: renderClips },
   { id: 'geburtstage', title: 'Geburtstage', icon: '🎂', render: renderBirthdays },
   { id: 'ki', title: 'KI-Stimme', icon: '✨', render: renderAi },
+  { id: 'zugang', title: 'Zugangsdaten', icon: '🔑', render: renderSecrets },
   { id: 'status', title: 'Status', icon: '📡', render: renderStatus },
 ];
 
@@ -275,9 +276,11 @@ async function refreshStatus() {
     const s = await api('/api/status');
     document.getElementById('botName').textContent = brandName || s.bot || 'Bot Admin';
     document.getElementById('statusDot').classList.toggle('on', s.ready);
-    document.getElementById('statusText').textContent = s.ready
-      ? `online · ${s.counts.text + s.counts.code} Befehle`
-      : 'nicht verbunden';
+    document.getElementById('statusText').textContent = (s.setupMode
+      ? 'Setup-Modus'
+      : s.ready ? `online · ${s.counts.text + s.counts.code} Befehle`
+        : s.discordError ? 'nicht verbunden — Zugangsdaten prüfen' : 'nicht verbunden')
+      + (s.restartPending ? ' · Neustart ausstehend' : '');
     return s;
   } catch (err) {
     document.getElementById('statusText').textContent = 'Status-Fehler';
@@ -940,7 +943,7 @@ async function renderBridge(page) {
   if (!data.available) {
     page.append(blockCard(
       cardTitle('Chat-Brücke ist noch nicht eingerichtet'),
-      note('Es fehlen Werte in der .env: ' + (data.missingEnv?.join(', ') || '—') + '. Danach den Container neu starten.'),
+      note('Es fehlen Werte (in der .env oder unter „Zugangsdaten“): ' + (data.missingEnv?.join(', ') || '—') + '. Danach den Bot neu starten.'),
       note('Wichtig: Mit der Brücke liest der Bot Nachrichten. Dafür im Discord Developer Portal unter Bot → Privileged Gateway Intents den „Message Content Intent" einschalten — sonst startet der Bot nicht. Details in der README, Abschnitt „Chat-Brücke".', 'var(--warn)'),
     ));
     return;
@@ -1077,7 +1080,7 @@ async function renderClips(page) {
   if (!data.available) {
     page.append(blockCard(
       cardTitle('Clip-Feed ist noch nicht eingerichtet'),
-      note('Es fehlen Werte in der .env: ' + (data.missingEnv?.join(', ') || '—') + '. Dieselbe Twitch-App wie für /live genügt, ein Twitch-Login ist nicht nötig. Danach den Container neu starten. Details in der README, Abschnitt „Clip-Feed".'),
+      note('Es fehlen Werte (in der .env oder unter „Zugangsdaten“): ' + (data.missingEnv?.join(', ') || '—') + '. Dieselbe Twitch-App wie für /live genügt, ein Twitch-Login ist nicht nötig. Danach den Bot neu starten. Details in der README, Abschnitt „Clip-Feed".'),
     ));
     return;
   }
@@ -1236,7 +1239,7 @@ async function renderBirthdays(page) {
   const cfg = blockCard(cardTitle('Glückwünsche'));
   const chPicker = rvChannelPicker(channels, settings.channelId);
   cfg.append(el('label', {}, 'Kanal'), chPicker.el);
-  if (!settings.channelId && data.envChannelId) cfg.append(note(`Kein Kanal gewählt — es gilt BIRTHDAY_CHANNEL_ID aus der .env (${data.envChannelId}).`));
+  if (!settings.channelId && data.envChannelId) cfg.append(note(`Kein Kanal gewählt — es gilt der Standard-Kanal BIRTHDAY_CHANNEL_ID (${data.envChannelId}).`));
   if (!settings.channelId && !data.envChannelId) cfg.append(note('Ohne Kanal werden Geburtstage nur gesammelt, aber nicht angesagt.', 'var(--warn)'));
 
   const mentionSel = bdSelect([
@@ -1473,7 +1476,7 @@ async function renderAi(page) {
     page.append(blockCard(
       cardTitle('KI-Stimme ist noch nicht eingerichtet'),
       el('div', { className: 'desc', style: 'white-space:normal' },
-        'Trag ANTHROPIC_API_KEY in die .env ein und starte den Bot neu. Danach kannst du hier einstellen, ob der Bot auf Erwähnungen antwortet, Geburtstagsgrüße schreibt und die Live-Ansage formuliert. Ohne Key bleibt alles bei den festen Texten.'),
+        'Trag ANTHROPIC_API_KEY unter „Zugangsdaten“ (oder in die .env) ein und starte den Bot neu. Danach kannst du hier einstellen, ob der Bot auf Erwähnungen antwortet, Geburtstagsgrüße schreibt und die Live-Ansage formuliert. Ohne Key bleibt alles bei den festen Texten.'),
     ));
     return;
   }
@@ -1533,7 +1536,7 @@ async function renderAi(page) {
   }
   where.append(note('Bei Geburtstagsgrüßen gehen keine Namen, IDs oder Alter an die KI — sie schreibt nur eine Vorlage mit {user}. Klappt etwas nicht, nimmt der Bot still die festen Texte.'));
   if (juke && !juke.available) {
-    where.append(note('Jukebox nicht verfügbar — es fehlt in der .env: ' + (juke.missingEnv?.join(', ') || '—') + '. Danach den Container neu starten. Anleitung in der README, Abschnitt „Jukebox“.', 'var(--warn)'));
+    where.append(note('Jukebox nicht verfügbar — es fehlt (in der .env oder unter „Zugangsdaten“): ' + (juke.missingEnv?.join(', ') || '—') + '. Danach den Bot neu starten. Anleitung in der README, Abschnitt „Jukebox“.', 'var(--warn)'));
   } else if (juke) {
     const jukeLine = note(`Jukebox: heute (Kontingent-Tag ${juke.day}, Pacific Time) ${juke.used} von ${juke.dailyLimit} YouTube-Suchen verbraucht${juke.quotaEmpty ? ' — Kontingent bei YouTube aufgebraucht' : ''} · ${juke.cacheSize} Wünsche im Zwischenspeicher`, juke.quotaEmpty ? 'var(--warn)' : null);
     const clear = el('button', { className: 'btn', textContent: 'Zwischenspeicher leeren', style: 'margin-top:6px' });
@@ -1674,6 +1677,160 @@ async function renderAi(page) {
 // ============================================================
 // Modul: Status
 // ============================================================
+// ============================================================
+// Modul: Zugangsdaten (Tokens, Secrets, IDs)
+// Secrets kommen vom Server nur maskiert zurück. Ein Feld aus der .env ist gesperrt,
+// leere Eingaben lassen den gespeicherten Wert unverändert. Alles wirkt erst nach
+// „Bot neu starten“.
+// ============================================================
+const SECRET_SOURCE = { env: '.env', panel: 'Panel', none: 'leer' };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function renderSecrets(page) {
+  const data = await api('/api/secrets');
+
+  if (data.setupMode || data.discordError) {
+    page.append(blockCard(
+      cardTitle(data.setupMode ? '🛠️ Setup-Modus' : '⚠️ Discord-Login fehlgeschlagen'),
+      note(data.setupMode
+        ? 'Es ist noch kein Bot-Token gesetzt, deshalb läuft nur dieses Panel. Trag den Token unten ein, prüf ihn mit „Testen“ und starte den Bot neu.'
+        : `Discord meldet: ${data.discordError}. Bis das behoben ist, läuft nur das Panel. Zugangsdaten unten korrigieren und neu starten.`, 'var(--warn)'),
+    ));
+  }
+  if (data.weakPassword) {
+    page.append(blockCard(note('⚠️ Das Panel-Passwort (ADMIN_PASSWORD) ist kürzer als 12 Zeichen. Wer ins Panel kommt, kann hier den Bot-Token austauschen — bitte ein langes Passwort in der .env setzen.', 'var(--warn)')));
+  }
+
+  // --- Neustart ---
+  const rs = blockCard(cardTitle(data.restartPending ? '🔄 Neustart ausstehend' : 'Neustart'));
+  rs.append(note(data.restartPending
+    ? 'Gespeicherte Änderungen sind noch nicht aktiv. Sie wirken nach dem Neustart.'
+    : 'Änderungen an den Zugangsdaten wirken erst nach einem Neustart des Bots.'));
+  const restartBtn = el('button', { className: 'btn' + (data.restartPending ? ' primary' : ''), textContent: 'Bot neu starten', style: 'margin-top:12px' });
+  const restartInfo = note('');
+  restartBtn.onclick = async () => {
+    if (!confirm('Bot jetzt neu starten?\n\nEr ist dafür ein paar Sekunden offline. Danach musst du dich im Panel neu anmelden.')) return;
+    restartBtn.disabled = true;
+    try {
+      await api('/api/secrets/restart', { method: 'POST' });
+      restartInfo.textContent = 'Bot startet neu … die Seite lädt gleich von selbst.';
+      await waitForRestart(restartInfo);
+    } catch (err) { toast(err.message, 'err'); restartBtn.disabled = false; }
+  };
+  rs.append(restartBtn, restartInfo);
+  page.append(rs);
+
+  page.append(note('Ein Wert aus der .env hat immer Vorrang und ist hier gesperrt. Gespeicherte Secrets werden nie wieder angezeigt — zum Ändern einfach den neuen Wert eintragen. Leere Felder bleiben unverändert.'));
+
+  // --- Felder nach Gruppen ---
+  const edits = []; // { field, input }
+  for (const [group, title] of Object.entries(data.groups)) {
+    const fields = data.fields.filter((f) => f.group === group);
+    if (!fields.length) continue;
+    const card = blockCard(cardTitle(title));
+    fields.forEach((f, i) => card.append(secretRow(f, edits, i > 0)));
+    page.append(card);
+  }
+
+  const save = el('button', { className: 'btn primary', textContent: 'Speichern', style: 'margin-top:6px' });
+  save.onclick = async () => {
+    const values = {};
+    for (const { field, input } of edits) {
+      const v = input.value.trim();
+      if (field.secret ? v : v !== (field.value || '')) values[field.key] = v;
+    }
+    if (!Object.keys(values).length) { toast('Nichts geändert', 'warn'); return; }
+    save.disabled = true;
+    try {
+      await api('/api/secrets', { method: 'PUT', body: JSON.stringify({ values }) });
+      toast('Gespeichert — wirkt nach dem Neustart');
+      await refreshStatus().catch(() => {});
+      await route();
+    } catch (err) { toast(err.message, 'err'); save.disabled = false; }
+  };
+  page.append(save);
+}
+
+/** Eine Zeile im Bereich Zugangsdaten: Name, Quelle, Eingabe, Testen/Entfernen. */
+function secretRow(f, edits, divider) {
+  const row = el('div', { style: divider ? 'border-top:1px solid var(--border); margin-top:14px; padding-top:4px' : '' });
+  const locked = f.source === 'env';
+
+  const badge = el('span', { className: 'badge' + (locked ? ' code' : ''), textContent: SECRET_SOURCE[f.source] ?? f.source });
+  badge.title = locked ? 'Über die .env gesetzt' : f.source === 'panel' ? 'Im Panel gespeichert' : 'Nicht gesetzt';
+  const head = el('label', { htmlFor: 'sec-' + f.key, style: 'display:flex; align-items:center; gap:8px; flex-wrap:wrap' },
+    el('span', { style: 'color:var(--text); font-weight:600' }, f.label),
+    el('span', { style: 'font-family:ui-monospace,Consolas,monospace; font-size:12px' }, f.key),
+    badge,
+    f.pending ? el('span', { className: 'badge code', textContent: 'nach Neustart', title: 'Gespeichert, aber noch nicht aktiv' }) : null);
+  row.append(head);
+
+  const input = el('input', {
+    id: 'sec-' + f.key, type: f.secret ? 'password' : 'text', autocomplete: f.secret ? 'new-password' : 'off', spellcheck: false,
+    value: f.secret ? '' : (f.value || ''), disabled: locked,
+    placeholder: locked ? 'über die .env gesetzt'
+      : f.secret ? (f.preview ? `gespeichert (${f.preview}) — neuen Wert eintragen, um ihn zu ersetzen` : 'eintragen')
+        : 'eintragen',
+  });
+  if (!locked) edits.push({ field: f, input });
+
+  const line = el('div', { style: 'display:flex; gap:8px; align-items:center' }, input);
+  const result = note('');
+  if (f.testable) {
+    const testBtn = el('button', { className: 'btn', textContent: 'Testen', type: 'button' });
+    testBtn.title = 'Prüft den eingegebenen Wert — ohne Eingabe den gespeicherten';
+    testBtn.onclick = async () => {
+      testBtn.disabled = true;
+      result.style.color = '';
+      result.textContent = 'prüfe …';
+      try {
+        const r = await api('/api/secrets/test/' + encodeURIComponent(f.key), { method: 'POST', body: JSON.stringify({ value: locked ? '' : input.value }) });
+        result.style.color = 'var(--success)';
+        result.textContent = '✅ ' + r.message;
+      } catch (err) {
+        result.style.color = 'var(--danger)';
+        result.textContent = '❌ ' + err.message;
+      } finally { testBtn.disabled = false; }
+    };
+    line.append(testBtn);
+  }
+  if (f.source === 'panel') {
+    const delBtn = el('button', { className: 'btn danger', textContent: 'Entfernen', type: 'button' });
+    delBtn.onclick = async () => {
+      if (!confirm(`${f.label} aus dem Panel entfernen?\n\nDas wirkt nach dem nächsten Neustart.`)) return;
+      delBtn.disabled = true;
+      try {
+        await api('/api/secrets', { method: 'PUT', body: JSON.stringify({ values: { [f.key]: '' } }) });
+        toast(`${f.label} entfernt — wirkt nach dem Neustart`);
+        await route();
+      } catch (err) { toast(err.message, 'err'); delBtn.disabled = false; }
+    };
+    line.append(delBtn);
+  }
+  row.append(line, result);
+  row.append(note(locked
+    ? 'Über die .env gesetzt. Zum Bearbeiten hier: die Zeile in der .env leeren und den Container neu starten.'
+    : f.hint));
+  return row;
+}
+
+/**
+ * Nach „Bot neu starten“: warten, bis das Panel weg und wieder da ist, dann zur
+ * Login-Maske (Sitzungen liegen nur im Speicher und sind nach dem Neustart weg).
+ */
+async function waitForRestart(info) {
+  const alive = () => fetch('/api/brand', { cache: 'no-store' }).then((r) => r.ok, () => false);
+  const downBy = Date.now() + 10_000;
+  while (Date.now() < downBy && await alive()) await sleep(500);
+  const upBy = Date.now() + 90_000;
+  while (Date.now() < upBy) {
+    if (await alive()) { location.href = '/login'; return; }
+    await sleep(1000);
+  }
+  info.style.color = 'var(--warn)';
+  info.textContent = 'Der Bot ist nach 90 Sekunden noch nicht zurück. Läuft er ohne Docker (npm start), musst du ihn selbst starten — sonst die Logs prüfen (docker compose logs).';
+}
+
 async function renderStatus(page) {
   const s = await refreshStatus();
 
@@ -1684,7 +1841,8 @@ async function renderStatus(page) {
   const dl = document.createElement('dl');
   const rows = [
     ['Bot', s.bot ?? '—'],
-    ['Verbunden', s.ready ? 'ja' : 'nein'],
+    ['Verbunden', s.ready ? 'ja' : s.setupMode ? 'nein — Setup-Modus (kein Bot-Token)' : s.discordError ? `nein — ${s.discordError}` : 'nein'],
+    ['Zugangsdaten', s.restartPending ? 'Änderungen gespeichert, Neustart ausstehend' : 'aktiv'],
     ['Laufzeit', formatUptime(s.uptimeSeconds)],
     ['Guild konfiguriert', s.guildConfigured ? 'ja' : 'nein — keine Befehls-Registrierung'],
     ['/live aktiv', s.liveEnabled ? 'ja' : 'nein'],
@@ -1759,7 +1917,10 @@ document.getElementById('logoutBtn').onclick = async () => {
 // ============================================================
 // Start
 // ============================================================
-applyBrand().finally(() => refreshStatus().catch(() => {}));
+applyBrand().finally(() => refreshStatus().then((s) => {
+  // Ohne funktionierenden Discord-Zugang direkt dorthin, wo man es beheben kann.
+  if ((s.setupMode || s.discordError) && !location.hash) location.hash = '#/zugang';
+}).catch(() => {}));
 route().catch((err) => toast('Laden fehlgeschlagen: ' + err.message, 'err'));
 </script>
 </body>

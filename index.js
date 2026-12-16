@@ -28,35 +28,71 @@ import { createBirthdayScheduler } from './birthday-schedule.js';
 import { emojiMatches } from './emoji.js';
 import { createTwitchClient, buildLiveEmbed, parseHexColor } from './twitch.js';
 import { createAdminServer } from './admin.js';
+import {
+  loadSecrets, saveSecrets, resolveConfig, describeSecrets, parseSecretValue, SECRET_KEYS, SECRET_GROUPS,
+} from './secrets.js';
+import { checkSecret } from './secrets-check.js';
 import { createTwitchAuth } from './twitch-auth.js';
 import { createChatBridge } from './chat-bridge.js';
 import {
   createClipFeed, createClipApi, loadClipState, saveClipState, CLIP_PERMISSIONS, POLL_MS as CLIP_POLL_MS,
 } from './clip-feed.js';
 
-// --- Konfiguration (alles über Env, nichts hardcodiert) ---
+// --- Konfiguration ---
+
+// Textbefehle liegen ausserhalb des Images (data/-Mount), damit Aenderungen
+// Rebuilds ueberleben. Fehlt die Datei dort, wird die mitgelieferte kopiert (s.u.).
+// Alle anderen Laufzeitdateien (settings.json, secrets.json, …) liegen daneben.
+const BUNDLED_COMMANDS = fileURLToPath(new URL('./commands.json', import.meta.url));
+const COMMANDS_FILE = process.env.COMMANDS_FILE || BUNDLED_COMMANDS;
+
+// Zugangsdaten (Tokens, Secrets, IDs): aus der .env ODER aus dem Panel-Bereich
+// „Zugangsdaten“ (secrets.json). Ein nicht leerer .env-Wert gewinnt und sperrt das
+// Panel-Feld. Wirksam ist immer der Stand beim Start — Panel-Änderungen greifen erst
+// nach „Bot neu starten“. Details und Prüfregeln: secrets.js.
+const SECRETS_FILE = process.env.SECRETS_FILE || join(dirname(COMMANDS_FILE), 'secrets.json');
+const secretsLoad = loadSecrets(SECRETS_FILE);
+if (secretsLoad.error) console.error(`[zugang] ${secretsLoad.error}`);
+let storedSecrets = secretsLoad.values;
+const startConfig = resolveConfig(process.env, storedSecrets);
+
 const {
   DISCORD_BOT_TOKEN,
   // Optional: Ziel-Channel der Live-Ansage (/notify). Nur nötig, wenn der
   // Twitch-Notify-Endpoint genutzt wird — ein reiner Command-/Reaction-Role-Bot
   // läuft auch ohne. Fehlt er, antwortet /notify mit einem klaren Fehler.
-  DISCORD_CHANNEL_ID = '',
+  DISCORD_CHANNEL_ID,
+  // Optional: ohne Guild-ID werden keine Slash-Befehle registriert.
+  DISCORD_GUILD_ID,
+  // Optional: nur nötig für /live.
+  TWITCH_CLIENT_ID,
+  TWITCH_CLIENT_SECRET,
+  TWITCH_LOGIN,
+  // Optional: Chat-Brücke Twitch <-> Discord. Rücksprung-Adresse nach dem
+  // Twitch-Login des Bot-Accounts, exakt wie in der Twitch-Konsole eingetragen,
+  // z.B. https://bot.example.de/twitch/callback. Braucht zusätzlich die
+  // drei Twitch-Werte oben und das Admin-Panel.
+  TWITCH_REDIRECT_URI,
+  // Optional: schützt /notify. Leer = offen (nur intern erreichbar, siehe README).
+  NOTIFY_TOKEN,
+  // Optional: Kanal für Geburtstags-Glückwünsche. Gilt, solange im Panel kein
+  // Kanal gewählt ist — so läuft der Kalender auch ganz ohne Admin-Panel.
+  BIRTHDAY_CHANNEL_ID,
+  // Optional: KI-Stimme über die Claude API. Leer = aus, der Bot bleibt bei festen Texten.
+  ANTHROPIC_API_KEY,
+  // Optional: Jukebox im KI-Chat (YouTube Data API v3). Leer = aus, das Werkzeug wird
+  // der KI gar nicht angeboten. Braucht zusätzlich ANTHROPIC_API_KEY.
+  YOUTUBE_API_KEY,
+} = startConfig.values;
+
+// Alles Übrige nur über die .env: Ports, Bind-Adresse und Containername liest schon
+// docker-compose.yml, das Admin-Passwort ist der Schlüssel zum Panel selbst.
+const {
   HTTP_PORT = '3010',
   // Optional: Start-Default für die Live-Ansage-Mention. "everyone" -> @everyone,
   // sonst eine Rollen-ID. Gilt nur solange keine settings.json existiert — danach
   // gewinnt die im Panel gesetzte Einstellung.
   MENTION_ROLE_ID = '',
-  // Optional: ohne Guild-ID werden keine Slash-Befehle registriert.
-  DISCORD_GUILD_ID = '',
-  // Optional: nur nötig für /live.
-  TWITCH_CLIENT_ID = '',
-  TWITCH_CLIENT_SECRET = '',
-  TWITCH_LOGIN = '',
-  // Optional: Chat-Brücke Twitch <-> Discord. Rücksprung-Adresse nach dem
-  // Twitch-Login des Bot-Accounts, exakt wie in der Twitch-Konsole eingetragen,
-  // z.B. https://bot.example.de/twitch/callback. Braucht zusätzlich die
-  // drei Twitch-Werte oben und das Admin-Panel.
-  TWITCH_REDIRECT_URI = '',
   // --- Branding (white-label): eigener Name/Emoji/Akzentfarbe pro Deployment ---
   // BRAND_NAME überschreibt den Panel-Titel (leer = der live gelesene Bot-Name).
   // BRAND_EMOJI ist das Icon im Panel-Header/Login. EMBED_COLOR färbt alle Embeds.
@@ -74,32 +110,31 @@ const {
   // Optional: nur setzen, wenn das Panel hinter einem Reverse Proxy laeuft.
   // Sonst zaehlt die Login-Bremse alle Anfragen unter der Proxy-IP. Siehe .env.example.
   ADMIN_TRUST_PROXY = '',
-  // Optional: schützt /notify. Leer = offen (nur intern erreichbar, siehe README).
-  NOTIFY_TOKEN = '',
-  // Optional: Kanal für Geburtstags-Glückwünsche. Gilt, solange im Panel kein
-  // Kanal gewählt ist — so läuft der Kalender auch ganz ohne Admin-Panel.
-  BIRTHDAY_CHANNEL_ID = '',
-  // Optional: KI-Stimme über die Claude API. Leer = aus, der Bot bleibt bei festen Texten.
-  ANTHROPIC_API_KEY = '',
+  // Optional: Modell der KI-Stimme. Leer = DEFAULT_AI_MODEL.
   AI_MODEL = '',
-  // Optional: Jukebox im KI-Chat (YouTube Data API v3). Leer = aus, das Werkzeug wird
-  // der KI gar nicht angeboten. Braucht zusätzlich ANTHROPIC_API_KEY.
-  YOUTUBE_API_KEY = '',
 } = process.env;
 
-// Nur der Bot-Token ist wirklich Pflicht — ohne ihn kann der Bot sich nicht
-// verbinden. Alles andere ist optional und schaltet einzelne Features zu.
-if (!DISCORD_BOT_TOKEN) {
-  console.error('[fatal] Env-Variable DISCORD_BOT_TOKEN fehlt');
-  process.exit(1);
+// Wo jeder Zugangswert herkommt (nie der Wert selbst), damit man sofort sieht, warum
+// sich ein Feld im Panel nicht ändern lässt.
+{
+  const used = SECRET_KEYS.filter((k) => startConfig.sources[k] !== 'none')
+    .map((k) => `${k} (${startConfig.sources[k] === 'env' ? '.env' : 'Panel'})`);
+  console.log(`[zugang] gesetzt: ${used.join(', ') || 'nichts'}`);
 }
 
-const ACCENT_COLOR = parseHexColor(EMBED_COLOR, 0x9146ff);
+// Nur der Bot-Token ist wirklich Pflicht — ohne ihn kann der Bot sich nicht
+// verbinden. Fehlt er, läuft der Bot im Setup-Modus: nur das Panel, damit man ihn
+// dort eintragen kann. Ohne Panel-Passwort gibt es diesen Weg nicht.
+const setupMode = !DISCORD_BOT_TOKEN;
+if (setupMode && !ADMIN_PASSWORD) {
+  console.error('[fatal] DISCORD_BOT_TOKEN fehlt — weder in der .env noch im Panel gesetzt.');
+  console.error('[fatal] Entweder DISCORD_BOT_TOKEN in die .env eintragen oder ADMIN_PASSWORD setzen und den Token im Panel unter „Zugangsdaten“ eintragen.');
+  process.exit(1);
+}
+// Warum Discord nicht verbunden ist, wenn der Grund an den Zugangsdaten liegt (fürs Panel).
+let discordError = setupMode ? 'Kein Bot-Token gesetzt' : null;
 
-// Textbefehle liegen ausserhalb des Images (data/-Mount), damit Aenderungen
-// Rebuilds ueberleben. Fehlt die Datei dort, wird die mitgelieferte kopiert.
-const BUNDLED_COMMANDS = fileURLToPath(new URL('./commands.json', import.meta.url));
-const COMMANDS_FILE = process.env.COMMANDS_FILE || BUNDLED_COMMANDS;
+const ACCENT_COLOR = parseHexColor(EMBED_COLOR, 0x9146ff);
 
 if (COMMANDS_FILE !== BUNDLED_COMMANDS && !existsSync(COMMANDS_FILE) && existsSync(BUNDLED_COMMANDS)) {
   try {
@@ -1335,6 +1370,58 @@ function mutateCommands(mutator) {
   return run;
 }
 
+// --- Zugangsdaten (Panel) ---
+
+/** Panel-Zustand: pro Feld Quelle, Maske bzw. ID, und ob ein Neustart aussteht. */
+function getSecretsState() {
+  const fields = describeSecrets(process.env, storedSecrets, startConfig.values);
+  return {
+    fields,
+    groups: SECRET_GROUPS,
+    restartPending: fields.some((f) => f.pending),
+    setupMode,
+    discordError,
+    // Wer ins Panel kommt, kann hier den Bot-Token tauschen — ein kurzes Passwort ist
+    // damit ein echtes Risiko. Nur ein Hinweis, keine Sperre.
+    weakPassword: ADMIN_PASSWORD.length < 12,
+  };
+}
+
+/**
+ * Speichert Panel-Werte ({ KEY: Wert }, leer = löschen). Wirkt erst nach dem Neustart.
+ * Wirft 400 bei ungültigem Wert, 409 bei einem Feld, das die .env setzt.
+ */
+function setSecrets(changes) {
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw httpError(400, 'Erwartet: { FELD: Wert }');
+  const next = { ...storedSecrets };
+  for (const [key, raw] of Object.entries(changes)) {
+    let value;
+    try { value = parseSecretValue(key, raw); } catch (err) { throw httpError(400, err.message); }
+    if (startConfig.sources[key] === 'env') throw httpError(409, `${key} ist über die .env gesetzt und kann hier nicht geändert werden`);
+    if (value) next[key] = value; else delete next[key];
+  }
+  storedSecrets = saveSecrets(SECRETS_FILE, next);
+  // Nur die Namen, nie die Werte.
+  console.log(`[zugang] im Panel geändert: ${Object.keys(changes).join(', ')} — wirkt nach dem Neustart`);
+  return getSecretsState();
+}
+
+/**
+ * „Testen“: prüft den eingegebenen Wert (oder, ohne Eingabe, den nach dem Neustart
+ * gültigen) gegen den echten Dienst. Zusammengehörige Werte kommen aus demselben Stand.
+ */
+async function testSecret(key, typedRaw) {
+  let typed = '';
+  if (typedRaw != null && String(typedRaw).trim()) {
+    try { typed = parseSecretValue(key, typedRaw); } catch (err) { throw httpError(400, err.message); }
+  }
+  const next = resolveConfig(process.env, storedSecrets).values;
+  const get = (k) => (k === key && typed && startConfig.sources[k] !== 'env' ? typed : next[k] ?? '');
+  return { message: await checkSecret(key, get) };
+}
+
+let adminServer = null;
+
 if (ADMIN_PASSWORD) {
   const adminApp = createAdminServer({
     password: ADMIN_PASSWORD,
@@ -1342,6 +1429,9 @@ if (ADMIN_PASSWORD) {
     getStatus: () => ({
       bot: client.user?.tag ?? null,
       ready: client.isReady(),
+      setupMode,
+      discordError,
+      restartPending: getSecretsState().restartPending,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       guildConfigured: Boolean(DISCORD_GUILD_ID),
       liveEnabled,
@@ -1408,8 +1498,14 @@ if (ADMIN_PASSWORD) {
       getState: getJukeboxState,
       clearCache: clearJukeboxCache,
     },
+    secrets: {
+      getState: getSecretsState,
+      set: setSecrets,
+      test: testSecret,
+      restart: requestRestart,
+    },
   });
-  adminApp.listen(Number(ADMIN_PORT), () => {
+  adminServer = adminApp.listen(Number(ADMIN_PORT), () => {
     console.log(`[admin] Panel lauscht auf Port ${ADMIN_PORT}`);
   });
 } else {
@@ -1446,25 +1542,59 @@ const server = app.listen(Number(HTTP_PORT), () => {
   console.log(`[http] Endpoint lauscht auf Port ${HTTP_PORT}`);
 });
 
-client.login(DISCORD_BOT_TOKEN).catch((err) => {
-  console.error('[fatal] Discord-Login fehlgeschlagen:', err.message);
-  if (bridgeAvailable && /disallowed intents/i.test(err.message)) {
-    console.error('[fatal] Die Chat-Brücke ist konfiguriert (TWITCH_REDIRECT_URI) und braucht den "Message Content Intent".');
-    console.error('[fatal] Discord Developer Portal -> Bot -> Privileged Gateway Intents -> Message Content Intent einschalten,');
-    console.error('[fatal] oder TWITCH_REDIRECT_URI in der .env leeren, dann startet der Bot ohne Brücke.');
-  }
-  process.exit(1);
-});
+/**
+ * Scheitert der Login an den Zugangsdaten (Token falsch, privilegierter Intent nicht
+ * freigeschaltet), hilft ein Neustart nicht — dann lieber im Setup-Modus weiterlaufen,
+ * damit man es im Panel beheben kann. Netzwerkfehler & Co. dagegen beenden den Prozess
+ * wie bisher, Docker startet ihn neu und der nächste Versuch klappt meist.
+ */
+function isLoginConfigError(err) {
+  return err?.code === 'TokenInvalid' || err?.code === 4004 || err?.code === 4014
+    || /invalid token|disallowed intents/i.test(err?.message ?? '');
+}
 
-// Sauberes Herunterfahren, damit der Bot nicht minutenlang als "online" hängen bleibt.
-for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.on(signal, () => {
-    console.log(`[exit] ${signal} empfangen, fahre herunter`);
-    server.close();
-    bridge?.stop();
-    clipFeed?.stop();
-    birthdayScheduler.stop();
-    client.destroy();
-    process.exit(0);
+if (setupMode) {
+  console.log('[setup] Kein Bot-Token — es läuft nur das Admin-Panel. Dort unter „Zugangsdaten“ eintragen und „Bot neu starten“ klicken.');
+} else {
+  client.login(DISCORD_BOT_TOKEN).catch((err) => {
+    const intents = bridgeAvailable && /disallowed intents/i.test(err.message);
+    const stay = Boolean(adminServer) && isLoginConfigError(err);
+    const tag = stay ? '[discord]' : '[fatal]';
+    console.error(`${tag} Discord-Login fehlgeschlagen:`, err.message);
+    if (intents) {
+      console.error(`${tag} Die Chat-Brücke ist konfiguriert (TWITCH_REDIRECT_URI) und braucht den "Message Content Intent".`);
+      console.error(`${tag} Discord Developer Portal -> Bot -> Privileged Gateway Intents -> Message Content Intent einschalten,`);
+      console.error(`${tag} oder TWITCH_REDIRECT_URI leeren (.env bzw. Panel „Zugangsdaten“), dann startet der Bot ohne Brücke.`);
+    }
+    if (!stay) process.exit(1);
+    discordError = intents
+      ? `${err.message} — „Message Content Intent“ im Developer Portal einschalten oder die Redirect-URI leeren`
+      : err.message;
+    console.error('[setup] Bot bleibt im Setup-Modus: Panel läuft weiter, Zugangsdaten dort korrigieren und neu starten.');
   });
+}
+
+/** Sauberes Herunterfahren, damit der Bot nicht minutenlang als "online" hängen bleibt. */
+function shutdown(reason) {
+  console.log(`[exit] ${reason}, fahre herunter`);
+  server.close();
+  adminServer?.close();
+  bridge?.stop();
+  clipFeed?.stop();
+  birthdayScheduler.stop();
+  client.destroy();
+  process.exit(0);
+}
+
+/**
+ * „Bot neu starten“ aus dem Panel: beendet den Prozess, Docker startet ihn über
+ * restart: unless-stopped neu (das greift auch bei Exit-Code 0). Kurz warten, damit
+ * die Antwort ans Panel noch rausgeht. Ohne Docker (npm start) endet der Bot einfach.
+ */
+function requestRestart() {
+  setTimeout(() => shutdown('Neustart aus dem Panel'), 300);
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => shutdown(`${signal} empfangen`));
 }

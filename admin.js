@@ -188,6 +188,12 @@ ${ok ? `<script>setTimeout(function(){location.href=${JSON.stringify(target)}},1
  *     testPost()    — Probe-Nachricht in den Kanal; wirft 400/503 (async)
  *     postPrompt(channelId) — Eintrage-Nachricht mit Knopf posten (ersetzt die
  *                     alte); gibt {channel, messageId}; wirft 400/503 (async)
+ *   secrets         — optional (fehlt = Modul aus), Bereich „Zugangsdaten“:
+ *     getState()    — {fields, groups, restartPending, setupMode, discordError, weakPassword};
+ *                     Secrets darin nur maskiert
+ *     set({FELD: Wert}) — speichern (leer = löschen), gibt getState(); wirft 400/409
+ *     test(key, value) — gegen den Dienst prüfen; gibt {message}; wirft 400/404/502 (async)
+ *     restart()     — Prozess beenden, Docker startet neu
  */
 /**
  * Router für /api/jukebox. jukebox = { getState, clearCache } oder fehlt (alte Aufrufer) -> 503.
@@ -204,6 +210,51 @@ function jukeboxRouter(jukebox) {
       res.status(err.httpStatus || 400).json({ error: err.message });
     }
   });
+  return router;
+}
+
+/**
+ * Router für /api/secrets (Panel-Bereich „Zugangsdaten“). secrets = { getState, set,
+ * test, restart } oder fehlt -> 503. Secrets gehen nie im Klartext zurück: getState
+ * liefert für sie nur eine Maske, und auch Fehlermeldungen enthalten keine Werte.
+ */
+function secretsRouter(secrets) {
+  const router = express.Router();
+  const fail = (res, err, fallback) => res.status(err.httpStatus || fallback).json({ error: err.message });
+  router.use((_req, res, next) => (secrets ? next() : res.status(503).json({ error: 'Zugangsdaten sind nicht verfügbar' })));
+
+  router.get('/', (_req, res) => res.json(secrets.getState()));
+
+  // Body: { values: { FELD: Wert } } — leer/null = löschen, nicht mitgeschickt = bleibt.
+  router.put('/', (req, res) => {
+    const values = req.body?.values;
+    if (!values || typeof values !== 'object' || Array.isArray(values)) {
+      return res.status(400).json({ error: 'values fehlt' });
+    }
+    for (const v of Object.values(values)) {
+      if (v !== null && typeof v !== 'string') return res.status(400).json({ error: 'Werte müssen Text sein' });
+    }
+    try {
+      res.json({ ok: true, ...secrets.set(values) });
+    } catch (err) {
+      fail(res, err, 400);
+    }
+  });
+
+  router.post('/test/:key', async (req, res) => {
+    const value = typeof req.body?.value === 'string' ? req.body.value : '';
+    try {
+      res.json({ ok: true, ...(await secrets.test(req.params.key, value)) });
+    } catch (err) {
+      fail(res, err, 500);
+    }
+  });
+
+  router.post('/restart', (_req, res) => {
+    res.json({ ok: true });
+    secrets.restart();
+  });
+
   return router;
 }
 
@@ -624,6 +675,9 @@ export function createAdminServer(ctx) {
   // --- API: Jukebox (Status + Zwischenspeicher) ---
   // Schalter und Limits speichert PUT /api/ai (wie die übrigen KI-Funktionen).
   app.use('/api/jukebox', jukeboxRouter(ctx.jukebox));
+
+  // --- API: Zugangsdaten (Tokens, Secrets, IDs) + Neustart ---
+  app.use('/api/secrets', secretsRouter(ctx.secrets));
 
   // JSON-Parse-Fehler sauber als 400 statt als HTML-Fehlerseite.
   app.use((err, _req, res, _next) => {
