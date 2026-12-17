@@ -1,7 +1,7 @@
 // npm test — KI-Einstellungen (Normalisierung) und Admin-API (/api/ai).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeAiSettings, normalizeSettings, AI_DEFAULTS } from '../settings.js';
+import { normalizeAiSettings, normalizeSettings, AI_DEFAULTS, AI_LIMITS } from '../settings.js';
 import { DEFAULT_PERSONA } from '../ai-prompt.js';
 import { createAdminServer } from '../admin.js';
 
@@ -39,6 +39,23 @@ test('Kaputte Werte fallen auf Standard, nichts wirft', () => {
   assert.equal('bogus' in a.replies, false);
   // Bewusst geleerte Persona bleibt leer (dann gilt im Prompt die Standard-Persona).
   assert.equal(normalizeAiSettings({ persona: '' }).persona, '');
+});
+
+test('Recherche-Links: Standard aus und 1, alte Einstellungen, Grenzen, kaputte Werte', () => {
+  // Frisch und alte Konfiguration ohne die Felder.
+  for (const raw of [{}, { research: true, researchDomains: ['de.wikipedia.org'], researchDailyLimit: 5 }]) {
+    const a = normalizeAiSettings(raw);
+    assert.equal(a.researchLinks, 'aus');
+    assert.equal(a.researchLinksMax, 1);
+  }
+  assert.equal(AI_DEFAULTS.researchLinksMax, 1);
+  assert.deepEqual(AI_LIMITS.researchLinksMax, [1, 5]);
+  for (const mode of ['aus', 'nachfrage', 'immer']) assert.equal(normalizeAiSettings({ researchLinks: mode }).researchLinks, mode);
+  for (const bad of ['IMMER', 'ja', true, 1, null, ['immer']]) assert.equal(normalizeAiSettings({ researchLinks: bad }).researchLinks, 'aus', String(bad));
+  for (const n of [1, 3, 5]) assert.equal(normalizeAiSettings({ researchLinksMax: n }).researchLinksMax, n);
+  for (const bad of [0, 6, -1, 2.5, 'viel', null]) assert.equal(normalizeAiSettings({ researchLinksMax: bad }).researchLinksMax, 1, String(bad));
+  // Über normalizeSettings (ganze Datei) genauso.
+  assert.equal(normalizeSettings({ ai: { researchLinks: 'nachfrage', researchLinksMax: 4 } }).ai.researchLinksMax, 4);
 });
 
 // --- Admin-API ---
@@ -95,6 +112,11 @@ test('Speichern reicht nur bekannte Felder durch, Fehler kommen als 400', async 
   res = await call(cookie, '/api/ai', 'PUT', { dailyLimit: 0 });
   assert.equal(res.status, 400);
   assert.equal((await (await call(cookie, '/api/ai')).json()).settings.persona, 'Hund');
+  res = await call(cookie, '/api/ai', 'PUT', { researchLinks: 'immer', researchLinksMax: 3 });
+  assert.equal(res.status, 200);
+  const after = (await res.json()).settings;
+  assert.equal(after.researchLinks, 'immer');
+  assert.equal(after.researchLinksMax, 3);
 });
 
 test('Testen: Antwort + Kennzeichen, leere Nachricht -> 400', async () => {

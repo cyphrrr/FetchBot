@@ -6,7 +6,7 @@
 //   Wortliste (Hass, Beleidigung)          -> neutrale Antwort + Abkühlpause
 //   Prompt-Klau / Jailbreak-Muster         -> fester Konter, das Modell sieht die Frage nie
 //   Leak-Erkennung auf Antworten           -> 6-Wort-Überlappung + verräterische Begriffe
-//   Ausgabe säubern                        -> keine Pings, keine Links (außer Jukebox-Treffern), Länge gekappt
+//   Ausgabe säubern                        -> keine Pings, keine Links (außer Treffern von Jukebox/Recherche), Länge gekappt
 //
 // Reine Funktionen (bis auf die Wortliste, die eine Datei liest) — gut testbar.
 import { existsSync, readFileSync, writeFileSync, statSync, renameSync } from 'node:fs';
@@ -239,9 +239,11 @@ export function sanitizeName(text, max = AI_NAME_MAX) {
  * Was das Modell schreibt, geht nie ungefiltert nach Discord: keine @everyone/@here,
  * keine User-/Rollen-/Kanal-Erwähnungen, keine Links, Länge gekappt.
  * (allowedMentions verhindert Pings ohnehin — das hier verhindert auch den Text.)
+ * allowedLinks: Set der URLs, die ein Werkzeug in DIESER Antwort geliefert hat; davon
+ * bleiben höchstens maxLinks stehen (siehe maskAllowedLinks).
  */
-export function sanitizeOutput(text, max = AI_MAX_OUTPUT, { allowedLinks = null } = {}) {
-  const { text: masked, link } = maskAllowedLink(String(text ?? ''), allowedLinks);
+export function sanitizeOutput(text, max = AI_MAX_OUTPUT, { allowedLinks = null, maxLinks = 1 } = {}) {
+  const { text: masked, links } = maskAllowedLinks(String(text ?? ''), allowedLinks, maxLinks);
   let out = masked
     .replace(/\r\n?/g, '\n')
     .replace(CONTROL, '')
@@ -252,38 +254,78 @@ export function sanitizeOutput(text, max = AI_MAX_OUTPUT, { allowedLinks = null 
   out = collapseOutsideCode(out)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (out.length > max) {
-    const cut = out.slice(0, max);
-    const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
-    out = (end > max / 2 ? cut.slice(0, end + 1) : cut.trimEnd() + ' …');
-  }
-  out = closeCodeBlock(out);
-  // Platzhalter zurück in den freigegebenen Link (wurde er weggekappt, fehlt er eben).
-  return link ? out.replace(LINK_TOKEN, link) : out;
+  out = closeCodeBlock(capLength(out, max, links));
+  // Platzhalter zurück in die freigegebenen Links (weggekappte fehlen eben).
+  return links.length ? unmaskLinks(out, links) : out;
 }
 
-// ---------------------------------------------------------------- Freigegebene Links (Jukebox)
-// Die Jukebox liefert Links der Form https://www.youtube.com/watch?v=<ID>. Nur genau diese,
-// und nur, wenn die ID in DIESER Antwort vom Werkzeug kam, überleben die Ausgabeprüfung —
-// höchstens einer pro Antwort. Erfundene IDs, andere Schreibweisen (youtu.be, &t=…) und alle
-// übrigen Links löscht sanitizeOutput wie bisher.
-const LINK_TOKEN = ''; // Zeichen aus dem privaten Bereich: übersteht alle Filter oben
-const ALLOWED_LINK = /https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_\-&=?#%/])/g;
+/**
+ * Länge kappen, am liebsten am Satzende. Ein Platzhalter zählt mit der Länge seines Links
+ * (mit <>), wird aber nie zerschnitten: Der Link ist ganz drin oder ganz weg.
+ */
+function capLength(out, max, links) {
+  const width = (i) => {
+    const n = out.charCodeAt(i) - TOKEN_BASE;
+    return n >= 0 && n < links.length ? links[n].length + 2 : 1;
+  };
+  let total = 0;
+  for (let i = 0; i < out.length; i++) total += width(i);
+  if (total <= max) return out;
+  let used = 0;
+  let at = 0;
+  while (at < out.length && used + width(at) <= max) used += width(at++);
+  const cut = out.slice(0, at);
+  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  return end > at / 2 ? cut.slice(0, end + 1) : cut.trimEnd() + ' …';
+}
 
-/** Ersetzt den ersten freigegebenen Link durch einen Platzhalter. allowedLinks: Set von URLs. */
-function maskAllowedLink(text, allowedLinks) {
-  const clean = text.replaceAll(LINK_TOKEN, '');
-  if (!allowedLinks?.size) return { text: clean, link: null };
-  let link = null;
-  // <url> unterdrückt in Discord die Vorschau: die spitzen Klammern weg, der Player soll erscheinen.
-  const out = clean
-    .replace(/<(https:\/\/www\.youtube\.com\/watch\?v=[A-Za-z0-9_-]{11})>/g, '$1')
-    .replace(ALLOWED_LINK, (m) => {
-      if (link || !allowedLinks.has(m)) return m; // bleibt stehen und wird unten gelöscht
-      link = m;
-      return LINK_TOKEN;
-    });
-  return { text: out, link };
+// ---------------------------------------------------------------- Freigegebene Links (Jukebox, Recherche)
+// Ein Werkzeug liefert Links (Jukebox: https://www.youtube.com/watch?v=<ID>, Recherche:
+// geprüfte Treffer von der Freigabeliste). Nur genau diese URLs, unverändert und nur, wenn
+// sie in DIESER Antwort vom Werkzeug kamen, überleben die Ausgabeprüfung — höchstens
+// maxLinks Stück (Jukebox: 1). Erfundene, veränderte (andere Schreibweise, Parameter dran)
+// und alle übrigen Links löscht sanitizeOutput wie bisher.
+// Bleibt genau ein Link, steht er ohne <> da (Discord zeigt Player/Vorschau). Bei mehreren
+// steht jeder in <…>, damit keine Kartenflut entsteht. Das entscheidet der Code, nicht das Modell.
+const TOKEN_BASE = 0xe000; // Zeichen aus dem privaten Bereich: übersteht alle Filter oben
+const LINK_TOKEN = String.fromCharCode(TOKEN_BASE);
+const TOKENS = /[-]/g;
+// Kandidat: https://… bis zum nächsten Leerzeichen oder < >, mit oder ohne <> drumherum.
+const LINK_CANDIDATE = /<?(https:\/\/[^\s<>]+)>?/g;
+// Satzzeichen, die direkt hinter einem Link stehen dürfen und dann abgetrennt werden.
+const LINK_TAIL = /[.,:;!?"')\]]$/;
+
+/** Ersetzt freigegebene Links durch Platzhalter. allowedLinks: Set von URLs. */
+function maskAllowedLinks(text, allowedLinks, maxLinks = 1) {
+  if (!allowedLinks?.size) return { text: text.replaceAll(LINK_TOKEN, ''), links: [] };
+  const clean = text.replace(TOKENS, '');
+  const links = [];
+  let out = clean.replace(LINK_CANDIDATE, (m, url) => {
+    let u = url;
+    let tail = '';
+    while (!allowedLinks.has(u)) {
+      if (!LINK_TAIL.test(u)) return m; // nicht freigegeben: bleibt stehen und wird unten gelöscht
+      tail = u.slice(-1) + tail;
+      u = u.slice(0, -1);
+    }
+    if (links.includes(u) || links.length >= maxLinks) return m; // doppelt oder zu viele: weg
+    links.push(u);
+    // "!" oder "?" direkt dahinter würde Discord zum Link zählen: mit Leerzeichen abtrennen.
+    return String.fromCharCode(TOKEN_BASE + links.length - 1) + (/^[!?]/.test(tail) ? ' ' : '') + tail;
+  });
+  // Kein Link hinter Text verstecken: [Text](Link) -> Text Link
+  out = out.replace(/\[([^\]\n]*)\]\(([-])\)/g, (_, label, token) => `${label.trim()} ${token}`.trim());
+  return { text: out, links };
+}
+
+/** Platzhalter -> Links. Genau einer übrig: ohne <>; mehrere: jeder in <…> (keine Vorschau). */
+function unmaskLinks(text, links) {
+  const present = new Set(text.match(TOKENS) ?? []);
+  return text.replace(TOKENS, (ch) => {
+    const link = links[ch.charCodeAt(0) - TOKEN_BASE];
+    if (!link) return '';
+    return present.size > 1 ? `<${link}>` : link;
+  });
 }
 
 // Codeblöcke (```…```) behalten ihre Leerzeichen, sonst zerfällt ASCII-Art.

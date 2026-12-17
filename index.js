@@ -16,7 +16,7 @@ import {
 } from './settings.js';
 import { createAi, DEFAULT_AI_MODEL } from './ai.js';
 import { createJukebox } from './jukebox.js';
-import { commandAllowedMentions, normalizeResearchDomain } from './ai-tools.js';
+import { commandAllowedMentions, normalizeResearchDomain, RESEARCH_LINK_MODES } from './ai-tools.js';
 import { createWordList, AI_MAX_INPUT, REPLY_KINDS } from './ai-guard.js';
 import { cleanPersona, cleanKnowledge, HISTORY_MAX } from './ai-prompt.js';
 import { botMentionKind, mentionText, channelAllowed, mentionTargets, searchMemberTargets } from './ai-mention.js';
@@ -1090,7 +1090,11 @@ function setAiSettings(data) {
     if (domains.length > AI_LIMITS.researchDomains) throw httpError(400, `Recherche: höchstens ${AI_LIMITS.researchDomains} Seiten`);
     next.researchDomains = domains;
   }
-  for (const key of ['perMinute', 'cooldownSeconds', 'dailyLimit', 'jukeboxUserLimit', 'jukeboxDailyLimit', 'researchDailyLimit']) {
+  if (d.researchLinks !== undefined) {
+    if (!RESEARCH_LINK_MODES.includes(d.researchLinks)) throw httpError(400, `Recherche-Links: erlaubt sind ${RESEARCH_LINK_MODES.join(', ')}`);
+    next.researchLinks = d.researchLinks;
+  }
+  for (const key of ['perMinute', 'cooldownSeconds', 'dailyLimit', 'jukeboxUserLimit', 'jukeboxDailyLimit', 'researchDailyLimit', 'researchLinksMax']) {
     if (d[key] === undefined) continue;
     const n = Number(d[key]);
     const [min, max] = AI_LIMITS[key];

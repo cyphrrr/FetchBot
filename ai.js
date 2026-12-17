@@ -15,7 +15,8 @@ import {
   COMMAND_TOOL_NAME, buildCommandTool, aiCommandNames,
   MEMBER_TOOL, MEMBER_TOOL_NAME, memberQuery, addMemberTargets, PING_TOOL, PING_TOOL_NAME,
   JUKEBOX_TOOL, JUKEBOX_TOOL_NAME, jukeboxResultText,
-  RESEARCH_TOOL, RESEARCH_TOOL_NAME, RESEARCH_QUERY_MAX, RESEARCH_RESULT_MAX, researchResultText, allowedSourceHost,
+  RESEARCH_TOOL_NAME, RESEARCH_QUERY_MAX, RESEARCH_RESULT_MAX, researchResultText, allowedSourceHost,
+  researchTool, researchLinkUrl, researchTitle, RESEARCH_HITS_MAX, RESEARCH_LINK_MODES, RESEARCH_LINKS_MAX,
 } from './ai-tools.js';
 import { videoUrl } from './jukebox.js';
 import { renderTextCommand } from './store.js';
@@ -45,6 +46,17 @@ Geht es um eine Privatperson oder darum, jemanden auszuforschen, suchst du nicht
 
 // Höchstens so viele Werkzeug-Runden pro Antwort; danach gilt die Antwort als gescheitert.
 const MAX_TOOL_ROUNDS = 3;
+
+/** Link-Modus der Recherche aus der Einstellung; Unbekanntes und Fehlendes = 'aus'. */
+function researchLinkMode(cfg) {
+  return RESEARCH_LINK_MODES.includes(cfg?.researchLinks) ? cfg.researchLinks : 'aus';
+}
+
+/** Höchstzahl Links pro Antwort aus der Recherche (1 bis RESEARCH_LINKS_MAX, Standard 1). */
+function researchLinksMax(cfg) {
+  const n = Number(cfg?.researchLinksMax);
+  return Number.isInteger(n) && n >= 1 && n <= RESEARCH_LINKS_MAX ? n : 1;
+}
 
 /** Anführungszeichen, die das Modell manchmal um einen Einzeiler setzt, entfernen. */
 function stripQuotes(s) {
@@ -274,15 +286,18 @@ export function createAi({
   /**
    * Die eigentliche Recherche: ein eigener Aufruf mit NUR dem Such-Werkzeug der API,
    * beschränkt auf die Freigabeliste. Kein Gesprächsverlauf, keine Persona, keine anderen
-   * Werkzeuge. Rückgabe { status: 'ok'|'leer'|'fehler'|'ungueltig', text?, sources? }.
-   * Wirft nie.
+   * Werkzeuge. Rückgabe { status: 'ok'|'leer'|'fehler'|'ungueltig', text?, sources?, links? }.
+   * Mit withLinks zusätzlich links: [{ title, url }] — nur aus dem url-Feld der Suchtreffer,
+   * nur von Seiten der Freigabeliste, geprüft (researchLinkUrl), ohne Doppelte, höchstens
+   * RESEARCH_HITS_MAX. Nie aus dem Text der Zusammenfassung. Wirft nie.
    */
-  async function research(question, domains) {
+  async function research(question, domains, { withLinks = false } = {}) {
     const messages = [{ role: 'user', content: `<<<FRAGE_START>>>\n${question}\n<<<FRAGE_ENDE>>>` }];
     const tool = { type: WEB_SEARCH_TOOL_TYPE, name: 'web_search', max_uses: RESEARCH_MAX_SEARCHES, allowed_domains: domains };
     // Nur der Text NACH der letzten Suche zählt ("Ich schau mal nach …" davor nicht).
     let texts = [];
     const sources = new Set();
+    const hits = new Map(); // url -> { title, url }
     try {
       for (let i = 0; ; i++) {
         const response = await client.messages.create({
@@ -301,6 +316,12 @@ export function createAi({
             for (const hit of block.content) {
               const host = allowedSourceHost(hit?.url, domains);
               if (host) sources.add(host);
+              if (!withLinks || !host || hits.size >= RESEARCH_HITS_MAX) continue;
+              const url = researchLinkUrl(hit.url, domains);
+              if (!url || hits.has(url)) continue;
+              const title = researchTitle(hit.title, host);
+              if (wordList?.matches(title) || wordList?.matches(url)) continue;
+              hits.set(url, { title, url });
             }
           }
         }
@@ -324,16 +345,21 @@ export function createAi({
       .replace(/\s+/g, ' '), RESEARCH_RESULT_MAX);
     if (!text || text.includes(NOTHING_FOUND)) return { status: 'leer' };
     if (wordList?.matches(text)) return { status: 'ungueltig' };
-    return { status: 'ok', text, sources: [...sources].slice(0, 5) };
+    const out = { status: 'ok', text, sources: [...sources].slice(0, 5) };
+    return withLinks ? { ...out, links: [...hits.values()] } : out;
   }
 
   /**
    * Läufer für recherchieren, frisch pro Antwort: höchstens eine Recherche, und nie
-   * zusammen mit einem handelnden Werkzeug (guard, siehe chatTools).
+   * zusammen mit einem handelnden Werkzeug (guard, siehe chatTools). links() = die Links,
+   * die die KI in dieser Antwort posten darf (nur Treffer dieser Recherche, nur wenn der
+   * Link-Modus nicht 'aus' ist). Links aus früheren Antworten gelten nie.
    */
   function researchRunner(cfg, guard) {
     let done = false;
-    return async (input) => {
+    const withLinks = researchLinkMode(cfg) !== 'aus';
+    const links = new Set();
+    const run = async (input) => {
       if (done) return researchResultText({ status: 'schon' });
       if (guard.acted) { flag('recherche', 'recherche_gesperrt'); return researchResultText({ status: 'gesperrt' }); }
       done = true;
@@ -345,11 +371,13 @@ export function createAi({
       else if (researchUsage().used >= (cfg.researchDailyLimit ?? 0) || !limiter.takeGlobal()) result = { status: 'limit' };
       else {
         researchUsed++;
-        result = await research(question, cfg.researchDomains);
+        result = await research(question, cfg.researchDomains, { withLinks });
       }
+      for (const l of result.links ?? []) links.add(l.url);
       flag('recherche', `recherche_${result.status}`);
-      return researchResultText(result);
+      return researchResultText(result, { links: withLinks });
     };
+    return { run, links: () => links };
   }
 
   /** Werkzeuge für eine Antwort auf eine Erwähnung — nur was im Panel erlaubt ist. */
@@ -401,9 +429,11 @@ export function createAi({
       runners[JUKEBOX_TOOL_NAME] = acting(juke.run);
     }
     // Recherche nur mit Schalter UND mindestens einer freigegebenen Seite.
+    let research = null;
     if (cfg.research && cfg.researchDomains?.length) {
-      tools.push(RESEARCH_TOOL);
-      runners[RESEARCH_TOOL_NAME] = researchRunner(cfg, guard);
+      tools.push(researchTool(researchLinkMode(cfg)));
+      research = researchRunner(cfg, guard);
+      runners[RESEARCH_TOOL_NAME] = research.run;
     }
     if (!tools.length) return {};
     return {
@@ -415,8 +445,16 @@ export function createAi({
       memberTool: Boolean(runners[MEMBER_TOOL_NAME]),
       pingTool: Boolean(runners[PING_TOOL_NAME]),
       jukeboxTool: Boolean(juke),
-      researchTool: Boolean(runners[RESEARCH_TOOL_NAME]),
-      allowedLinks: juke ? juke.links : () => null,
+      researchTool: Boolean(research),
+      researchLinks: research ? researchLinkMode(cfg) : 'aus',
+      researchLinksMax: researchLinksMax(cfg),
+      // Links, die in dieser Antwort stehen dürfen: Jukebox (genau einer) oder Recherche
+      // (höchstens researchLinksMax). Beides zusammen gibt es nicht (guard oben).
+      allowedLinks: () => {
+        if (juke?.links().size) return { links: juke.links(), max: 1 };
+        if (research?.links().size) return { links: research.links(), max: researchLinksMax(cfg) };
+        return null;
+      },
       pingTarget: ping ? ping.targetId : () => null,
       runTool: async (name, input) => {
         const run = runners[name];
@@ -427,10 +465,10 @@ export function createAi({
   }
 
   /** Gemeinsame Ausgabe-Prüfung: Hass, Leak, säubern. Gibt Text oder { failed } zurück. */
-  function checkOutput(text, secrets, max, { allowedLinks = null } = {}) {
+  function checkOutput(text, secrets, max, { allowedLinks = null, maxLinks = 1 } = {}) {
     if (wordList?.matches(text)) return { failed: 'hass_in_antwort' };
     if (checkLeak(text, secrets)) return { failed: 'leak_gefiltert' };
-    const clean = sanitizeOutput(text, max, { allowedLinks });
+    const clean = sanitizeOutput(text, max, { allowedLinks, maxLinks });
     return clean ? { text: clean } : { failed: 'leer' };
   }
 
@@ -481,6 +519,8 @@ export function createAi({
       pingTool: Boolean(tools.pingTool),
       jukeboxTool: Boolean(tools.jukeboxTool),
       researchTool: Boolean(tools.researchTool),
+      researchLinks: tools.researchLinks ?? 'aus',
+      researchLinksMax: tools.researchLinksMax ?? 1,
       knowledge: cfg.knowledge ?? '',
       targets,
     });
@@ -490,8 +530,9 @@ export function createAi({
     if (answer.failed) {
       return done(answer.failed, canned(answer.failed === 'refusal' ? 'hate' : 'error'));
     }
-    // Links nur, wenn das Werkzeug sie in dieser Antwort geliefert hat (Jukebox).
-    const checked = checkOutput(answer.text, prompt.secrets, undefined, { allowedLinks: tools.allowedLinks?.() ?? null });
+    // Links nur, wenn ein Werkzeug sie in dieser Antwort geliefert hat (Jukebox, Recherche).
+    const allowed = tools.allowedLinks?.() ?? null;
+    const checked = checkOutput(answer.text, prompt.secrets, undefined, { allowedLinks: allowed?.links ?? null, maxLinks: allowed?.max ?? 1 });
     if (checked.failed) {
       return done(checked.failed, canned(checked.failed === 'leak_gefiltert' ? 'theft' : checked.failed === 'hass_in_antwort' ? 'hate' : 'error'));
     }
