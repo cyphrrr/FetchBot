@@ -1576,9 +1576,29 @@ async function renderAi(page) {
   const domainInp = rvTextarea((settings.researchDomains ?? []).join('\n'), 'de.wikipedia.org\nminecraft.wiki');
   domainInp.rows = 5; domainInp.style.minHeight = '90px';
   const researchDaily = el('input', { type: 'number', min: limits.researchDailyLimit[0], max: limits.researchDailyLimit[1], step: 1, value: settings.researchDailyLimit });
+  // Links aus der Recherche: nur bedienbar, solange der Schalter „Recherche“ an ist.
+  const linkMode = bdSelect([
+    ['aus', 'Aus — keine Links, nur der Name der Seite'],
+    ['nachfrage', 'Nur auf Nachfrage — wenn jemand ausdrücklich einen Link will'],
+    ['immer', 'Immer — passende Quelle als Link anhängen'],
+  ], settings.researchLinks ?? 'aus');
+  const linkMax = el('input', { type: 'number', min: limits.researchLinksMax[0], max: limits.researchLinksMax[1], step: 1, value: settings.researchLinksMax ?? 1 });
+  const linkHint = note('Verlinkt werden nur Seiten von der Freigabeliste oben, und nur Treffer, die die Suche in derselben Antwort geliefert hat. Ein Link zeigt eine Vorschau; bei mehreren setzt der Bot jeden in <…>, damit keine Vorschauen erscheinen.');
+  const syncLinks = () => {
+    const on = switches.research.checked;
+    linkMode.disabled = !on;
+    linkMax.disabled = !on || linkMode.value === 'aus';
+    linkMax.style.opacity = linkMax.disabled ? '.5' : '';
+  };
+  switches.research.addEventListener('change', syncLinks);
+  linkMode.addEventListener('change', syncLinks);
+  syncLinks();
   res.append(
     el('label', {}, `Freigegebene Seiten — eine Domain pro Zeile, höchstens ${limits.researchDomains} (Unterseiten zählen mit)`), domainInp,
     el('label', {}, 'Recherchen pro Tag insgesamt'), researchDaily,
+    el('label', {}, 'Links zu den Quellen posten'), linkMode,
+    el('label', {}, `Höchstens so viele Links pro Antwort (${limits.researchLinksMax[0]} bis ${limits.researchLinksMax[1]})`), linkMax,
+    linkHint,
   );
   if (status.research) res.append(note(`Heute ${status.research.used} von ${status.research.limit} Recherchen verbraucht.`));
   res.append(note('Der Bot sucht nur auf diesen Seiten, und zwar in einem eigenen Schritt ohne Zugriff auf Befehle, Pings oder die Mitgliederliste. Was von dort kommt, gilt als fremder Text: Nach einer Recherche führt der Bot in derselben Nachricht nichts mehr aus. Er recherchiert nicht zu Personen. Jede Recherche kostet einen KI-Aufruf plus Suchgebühren bei Anthropic und zählt aufs Tageslimit oben. Nimm nur Seiten, denen ihr vertraut — was dort steht, kann der Bot weitererzählen.'));
@@ -1634,6 +1654,7 @@ async function renderAi(page) {
           memberSearch: switches.memberSearch.checked, jukebox: switches.jukebox.checked,
           research: switches.research.checked, researchDomains: domainInp.value.split('\n'),
           researchDailyLimit: Number(researchDaily.value), knowledge: knowInp.value,
+          researchLinks: linkMode.value, researchLinksMax: Number(linkMax.value),
           jukeboxUserLimit: Number(jukeUser.value), jukeboxDailyLimit: Number(jukeDaily.value),
           channels: channelIdsInp ? channelIdsInp.value.split('\n') : channelBoxes.filter((b) => b.checked).map((b) => b.dataset.channelId),
           name: nameInp.value, persona: personaInp.value,

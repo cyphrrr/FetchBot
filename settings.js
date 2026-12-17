@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { parseEmoji } from './emoji.js';
 import { REPLY_KINDS } from './ai-guard.js';
 import { cleanPersona, DEFAULT_PERSONA, PERSONA_MAX, cleanKnowledge, KNOWLEDGE_MAX } from './ai-prompt.js';
-import { normalizeResearchDomain, RESEARCH_DOMAINS_MAX } from './ai-tools.js';
+import { normalizeResearchDomain, RESEARCH_DOMAINS_MAX, RESEARCH_LINK_MODES, RESEARCH_LINKS_MAX } from './ai-tools.js';
 
 export const MENTION_OFF = 'off';
 export const MENTION_EVERYONE = 'everyone';
@@ -319,10 +319,11 @@ export const AI_LIMITS = {
   perMinute: [1, 30], cooldownSeconds: [0, 600], dailyLimit: [1, 100_000],
   jukeboxUserLimit: [1, 1000], jukeboxDailyLimit: [1, 10_000],
   knowledge: KNOWLEDGE_MAX, researchDomains: RESEARCH_DOMAINS_MAX, researchDailyLimit: [1, 1000],
+  researchLinksMax: [1, RESEARCH_LINKS_MAX],
 };
 // Jukebox: eine YouTube-Suche kostet 100 Einheiten, das Standard-Kontingent sind 10.000
 // am Tag (rund 100 Suchen). 90 lässt Luft; wer mehr Kontingent hat, stellt höher.
-export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200, jukeboxUserLimit: 10, jukeboxDailyLimit: 90, researchDailyLimit: 30 };
+export const AI_DEFAULTS = { perMinute: 4, cooldownSeconds: 10, dailyLimit: 200, jukeboxUserLimit: 10, jukeboxDailyLimit: 90, researchDailyLimit: 30, researchLinksMax: 1 };
 
 const intIn = (v, [min, max], fallback) => {
   const n = Number(v);
@@ -379,6 +380,11 @@ export function normalizeAiSettings(raw) {
     research: a.research === true,
     researchDomains: normalizeResearchDomains(a.researchDomains),
     researchDailyLimit: intIn(a.researchDailyLimit, AI_LIMITS.researchDailyLimit, AI_DEFAULTS.researchDailyLimit),
+    // Links aus der Recherche: 'aus' (Standard, auch für alte Einstellungen), 'nachfrage'
+    // (nur auf ausdrücklichen Wunsch) oder 'immer' (passende Quelle als Link anhängen).
+    // Verlinkt werden nur Treffer von Seiten der Freigabeliste, höchstens researchLinksMax.
+    researchLinks: RESEARCH_LINK_MODES.includes(a.researchLinks) ? a.researchLinks : 'aus',
+    researchLinksMax: intIn(a.researchLinksMax, AI_LIMITS.researchLinksMax, AI_DEFAULTS.researchLinksMax),
     name: str(a.name, AI_LIMITS.name).replace(/[\r\n"]/g, ''),
     persona: typeof a.persona === 'string' ? cleanPersona(a.persona) : DEFAULT_PERSONA,
     perMinute: intIn(a.perMinute, AI_LIMITS.perMinute, AI_DEFAULTS.perMinute),

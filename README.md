@@ -265,7 +265,8 @@ under **KI-Stimme** (default: all off):
 - **Server knowledge** (text field, only with mention replies) — facts the team enters
   (rules, dates, FAQs). The bot answers with them instead of "I don't know". Details below.
 - **Research** (extra switch, off by default) — for factual questions the bot looks things
-  up on the web, but only on sites from an allowlist. Details below.
+  up on the web, but only on sites from an allowlist. Optionally it posts links to those
+  sites (off by default). Details below.
 
 **Commands via mention.** Each text command has two extra fields in the panel editor:
 
@@ -338,6 +339,36 @@ the search results, not from the model. Further rules:
   costs one more AI call plus Anthropic's search fees. The counter lives in memory only.
 - Log lines: `[ki] recherche: recherche_ok` / `_leer` / `_limit` / `_gesperrt` … (never the
   question or the result).
+
+**Links from research.** By default the bot posts no links, it names the site instead. Under
+**KI-Stimme → Recherche** you can change that per deployment (only while research is on):
+
+| Setting | Values | Default |
+|---|---|---|
+| Post links to the sources (`researchLinks`) | `aus` (off) · `nachfrage` (only when someone explicitly asks for a link) · `immer` (always attach the best-matching source) | `aus` |
+| Max. links per reply (`researchLinksMax`) | 1 to 5 | 1 |
+
+Existing settings without these fields behave as `aus` / 1.
+
+- **Links come only from the search results' `url` field**, never from the summary text or
+  page content (those still get their URLs stripped). Only hits whose host is on the
+  allowlist, deduplicated, at most 8 per research.
+- Each URL is checked before the AI sees it: `https` only, host on the allowlist, no
+  credentials, no port, no `@`, no whitespace, control, invisible or bidi characters, no
+  `` < > | ` ``, at most 300 characters. Anything failing is dropped, never repaired. Titles are
+  foreign data and get cleaned (one line, capped, no links or pings); a hit whose title or
+  URL hits the word list is dropped.
+- The output filter only lets through URLs the tool delivered **in this reply**, exactly as
+  delivered, at most `researchLinksMax`. Changed, invented or foreign links, links copied
+  from earlier replies in the reply chain, and any extra links are deleted. Markdown links
+  `[text](url)` become `text url`, so no link hides behind text. Length capping never cuts
+  a link: it is either fully in or gone.
+- **Preview:** if exactly one link is left, it is posted bare and Discord shows its card. With
+  two or more, the code wraps each in `<…>` so no cards appear. The code decides this after
+  filtering, not the model.
+- Asked for "the link to game X" from the previous reply, the bot researches again and posts
+  the hit. Links in the server knowledge are still never copied. The rule that nothing is
+  executed after research stays unchanged.
 
 Name and personality are set per deployment in the panel (empty name = the Discord bot
 name). A daily cap limits cost, a per-person limit stops spam. The panel shows **counters

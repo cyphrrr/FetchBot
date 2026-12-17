@@ -272,7 +272,8 @@ einschaltbar (Standard: alles aus):
   einträgt (Regeln, Termine, häufige Fragen). Der Bot antwortet damit, statt „weiß ich
   nicht“ zu sagen. Details unten.
 - **Recherche** (eigener Schalter, Standard aus) — bei Sachfragen schlägt der Bot im Web
-  nach, aber nur auf Seiten einer Freigabeliste. Details unten.
+  nach, aber nur auf Seiten einer Freigabeliste. Auf Wunsch postet er Links zu diesen
+  Seiten (Standard aus). Details unten.
 
 **Befehle per Erwähnung.** Jeder Textbefehl hat im Panel-Editor zwei zusätzliche Felder:
 
@@ -352,6 +353,37 @@ Hostnamen, die aus den Suchergebnissen stammen und nicht vom Modell. Weitere Reg
   liegt nur im Speicher.
 - Log-Zeilen: `[ki] recherche: recherche_ok` / `_leer` / `_limit` / `_gesperrt` … (nie die
   Frage oder das Ergebnis).
+
+**Links aus der Recherche.** Standardmäßig postet der Bot keine Links, er nennt die Seite beim
+Namen. Unter **KI-Stimme → Recherche** lässt sich das pro Installation ändern (nur bedienbar,
+solange die Recherche an ist):
+
+| Einstellung | Werte | Standard |
+|---|---|---|
+| Links zu den Quellen posten (`researchLinks`) | `aus` · `nachfrage` (nur wenn jemand ausdrücklich nach einem Link fragt) · `immer` (passende Quelle von sich aus als Link anhängen) | `aus` |
+| Höchstens so viele Links pro Antwort (`researchLinksMax`) | 1 bis 5 | 1 |
+
+Bestehende Einstellungen ohne diese Felder verhalten sich wie `aus` / 1.
+
+- **Links kommen nur aus dem `url`-Feld der Suchtreffer**, nie aus dem Text der
+  Zusammenfassung oder dem Seiteninhalt (dort werden URLs weiterhin entfernt). Nur Treffer,
+  deren Host auf der Freigabeliste steht, ohne Doppelte, höchstens 8 pro Recherche.
+- Jede URL wird geprüft, bevor die KI sie sieht: nur `https`, Host auf der Freigabeliste,
+  keine Zugangsdaten, kein Port, kein `@`, keine Leer-, Steuer-, unsichtbaren oder
+  Richtungszeichen, kein `` < > | ` ``, höchstens 300 Zeichen. Was durchfällt, wird verworfen,
+  nicht repariert. Titel sind Fremddaten und werden gesäubert (einzeilig, gekappt, ohne Links
+  und Pings); trifft Titel oder URL die Wortliste, fällt der Treffer raus.
+- Der Ausgabefilter lässt nur URLs durch, die das Werkzeug **in dieser Antwort** geliefert
+  hat, unverändert, höchstens `researchLinksMax` Stück. Veränderte, erfundene und fremde
+  Links, Links aus früheren Antworten der Antwort-Kette und überzählige Links werden gelöscht.
+  Markdown-Links `[Text](url)` werden zu `Text url`, damit kein Link hinter Text steckt. Die
+  Längenkappung zerschneidet keinen Link: ganz drin oder ganz weg.
+- **Vorschau:** Bleibt genau ein Link übrig, steht er ohne spitze Klammern da und Discord
+  zeigt die Karte. Bei zwei oder mehr setzt der Code jeden in `<…>`, damit keine Karten
+  erscheinen. Das entscheidet der Code nach dem Filtern, nicht das Modell.
+- Fragt jemand nach dem Link zu etwas aus der vorigen Antwort („gib mir den Link zu Spiel
+  X“), recherchiert der Bot neu und postet den Treffer. Links aus dem Server-Wissen schreibt
+  er weiterhin nicht ab. Die Sperre „nach einer Recherche wird nichts mehr ausgeführt“ bleibt.
 
 Name und Persönlichkeit stellt man pro Installation im Panel ein; der Bot heißt dort, wie
 man will (leer = Discord-Name). Kosten deckelt ein Tageslimit, Spam ein Limit pro Person.
