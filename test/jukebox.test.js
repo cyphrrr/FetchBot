@@ -10,7 +10,7 @@ import {
   videoUrl, loadJukeboxState, JUKEBOX_CACHE_MAX,
 } from '../jukebox.js';
 import { createAi } from '../ai.js';
-import { JUKEBOX_TOOL_NAME, jukeboxResultText } from '../ai-tools.js';
+import { JUKEBOX_TOOL_NAME, JUKEBOX_TOOL, jukeboxResultText } from '../ai-tools.js';
 import { buildChatPrompt } from '../ai-prompt.js';
 import { sanitizeOutput } from '../ai-guard.js';
 import { normalizeAiSettings, AI_DEFAULTS } from '../settings.js';
@@ -409,6 +409,28 @@ test('Prompt ohne Jukebox bleibt beim strikten Link-Verbot', () => {
   assert.doesNotMatch(p.system, /JUKEBOX|jukebox_search/);
   const j = buildChatPrompt({ name: 'Bot', persona: '', authorName: 'A', text: 'hi', jukeboxTool: true });
   assert.match(j.system, /Keine Links außer einem Jukebox-Link/);
+});
+
+test('Vage Wünsche: KI wählt selbst einen konkreten Song, Mixe nur auf ausdrücklichen Wunsch', async () => {
+  // Werkzeugbeschreibung und Parameter, so wie sie an die API gehen
+  const s = setupAi([], 'Was magst du hören?');
+  await s.ask('spiel was');
+  const sent = s.client.requests[0].tools.find((t) => t.name === JUKEBOX_TOOL_NAME);
+  assert.deepEqual(sent, JUKEBOX_TOOL);
+  for (const text of [JUKEBOX_TOOL.description, JUKEBOX_TOOL.input_schema.properties.query.description]) {
+    assert.match(text, /"Interpret Titel"/);
+    assert.match(text, /Mix/);
+    assert.match(text, /ausdrücklich/);
+  }
+  assert.match(JUKEBOX_TOOL.description, /Stimmung, Genre oder Jahrzehnt/);
+  assert.match(JUKEBOX_TOOL.description, /konkreten, bekannten Song/);
+  assert.match(JUKEBOX_TOOL.description, /Persona/);
+  assert.match(JUKEBOX_TOOL.description, /Playlists und Compilations nur, wenn ausdrücklich/);
+  // dieselbe Regel steht im Prompt-Abschnitt JUKEBOX
+  const { system } = buildChatPrompt({ name: 'Bot', persona: '', authorName: 'A', text: 'hi', jukeboxTool: true });
+  const section = system.slice(system.indexOf('# JUKEBOX'));
+  assert.match(section, /vage .*konkreten, bekannten Song.*Persona.*"Interpret Titel"/s);
+  assert.match(section, /Mixe, Playlists und Compilations suchst du nur, wenn ausdrücklich/);
 });
 
 // --- Einstellungen und Panel ---

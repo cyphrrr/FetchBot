@@ -264,7 +264,10 @@ export const JUKEBOX_TOOL = {
   name: JUKEBOX_TOOL_NAME,
   description:
     'Sucht einen Song auf YouTube, wenn sich jemand ausdrücklich Musik wünscht (Titel, Interpret oder eine Beschreibung ' +
-    'wie "was Ruhiges aus den 80ern"). Liefert wenige Treffer mit Titel, Kanal und Link, oder einen Status, warum es keinen gibt. ' +
+    'wie "was Ruhiges aus den 80ern"). Bei vagen Wünschen nach Stimmung, Genre oder Jahrzehnt suchst du nicht wörtlich, ' +
+    'sondern wählst selbst einen konkreten, bekannten Song, der zum Wunsch und zu deiner Persona passt, und suchst nach ' +
+    '"Interpret Titel". Mixe, Playlists und Compilations nur, wenn ausdrücklich danach gefragt wird. ' +
+    'Liefert wenige Treffer mit Titel, Kanal und Link, oder einen Status, warum es keinen gibt. ' +
     'Nie ungefragt, höchstens eine Suche pro Nachricht. Spielt nichts ab.',
   strict: true,
   input_schema: {
@@ -272,7 +275,9 @@ export const JUKEBOX_TOOL = {
     properties: {
       query: {
         type: 'string',
-        description: 'Kurze Suchanfrage für YouTube, z. B. "Interpret Titel" oder bei vagen Wünschen ein paar passende Stichworte. Ohne Link, ohne Anführungszeichen.',
+        description: 'Kurze Suchanfrage für YouTube im Format "Interpret Titel", auch bei vagen Wünschen (dann mit einem selbst gewählten, ' +
+          'passenden Song statt der Beschreibung). Wörter wie Mix, Playlist oder Compilation nur, wenn ausdrücklich gewünscht. ' +
+          'Ohne Link, ohne Anführungszeichen.',
       },
     },
     required: ['query'],
