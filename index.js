@@ -1,6 +1,6 @@
 import {
   Client, GatewayIntentBits, Partials, ChannelType, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  ApplicationCommandOptionType,
+  ApplicationCommandOptionType, ApplicationFlags, ApplicationFlagsBitField, IntentsBitField, Routes,
 } from 'discord.js';
 import express from 'express';
 import Anthropic from '@anthropic-ai/sdk';
@@ -254,8 +254,12 @@ const bridgeAvailable = bridgeMissingEnv.length === 0;
 //                        aktivieren, sonst startet der Container nicht ("Used disallowed
 //                        intents"). Ohne Brücken-Config wird er nicht angefordert.
 // GuildMessages allein:  auch mit KI-Stimme (ANTHROPIC_API_KEY), für Erwähnungen. Nicht
-//                        privilegiert: den Inhalt von Nachrichten, die den Bot erwähnen,
-//                        liefert Discord auch ohne Message Content Intent.
+//                        privilegiert: den Inhalt von Nachrichten, die den Bot-USER
+//                        erwähnen, liefert Discord auch ohne Message Content Intent —
+//                        bei Erwähnung der Bot-ROLLE aber nicht. Deshalb fordert die
+//                        KI-Stimme MessageContent zusätzlich an, sofern es im Developer
+//                        Portal eingeschaltet ist (Prüfung vor dem Login, siehe
+//                        enableAiMessageContent) — sonst bliebe der Start hängen.
 //
 // Partials: Reactions treffen auch Nachrichten, die nicht im Cache liegen (z.B. die
 // Einschreibungs-Nachricht nach einem Neustart). Ohne Partials würde Discord solche
@@ -665,10 +669,12 @@ async function handleAiMention(message) {
 
   const text = mentionText(message, client.user.id, botRoleId);
   // Ohne "Message Content Intent" liefert Discord den Text nur bei direkter
-  // Erwähnung des Bots sicher mit. Kommt eine Rollen-Erwähnung leer an, im Log
-  // sichtbar machen statt rätseln.
-  if (kind === 'rolle' && !message.content) {
-    console.log('[ki] erwähnung: über die Bot-Rolle, aber ohne Text — ggf. "Message Content Intent" nötig');
+  // Erwähnung des Bots-Users mit. Eine Rollen-Erwähnung ohne Text bleibt unbeantwortet:
+  // sonst rät das Modell ("du hast mich gerufen, aber nix gesagt"), obwohl die Person
+  // etwas geschrieben hat, das wir nur nicht sehen.
+  if (kind === 'rolle' && !text) {
+    if (!message.content) console.log('[ki] erwähnung: über die Bot-Rolle, aber ohne Text — ignoriert (ggf. "Message Content Intent" nötig)');
+    return;
   }
 
   try {
@@ -1557,10 +1563,33 @@ function isLoginConfigError(err) {
     || /invalid token|disallowed intents/i.test(err?.message ?? '');
 }
 
+/**
+ * KI-Stimme ohne Brücke: MessageContent nur anfordern, wenn es im Developer Portal
+ * eingeschaltet ist (Application-Flags), sonst scheitert der Login an "disallowed
+ * intents". Ohne das Intent liefert Discord bei Erwähnung der Bot-Rolle keinen Text.
+ */
+async function enableAiMessageContent() {
+  if (!aiAvailable || bridgeAvailable) return;
+  const hint = 'Erwähnungen der Bot-Rolle kommen ohne Text an und werden ignoriert.';
+  try {
+    client.rest.setToken(DISCORD_BOT_TOKEN);
+    const app = await client.rest.get(Routes.currentApplication());
+    const flags = new ApplicationFlagsBitField(app?.flags ?? 0);
+    if (flags.any([ApplicationFlags.GatewayMessageContent, ApplicationFlags.GatewayMessageContentLimited])) {
+      client.options.intents = new IntentsBitField(client.options.intents).add(GatewayIntentBits.MessageContent).freeze();
+      console.log('[ki] Message Content Intent aktiv — auch Erwähnungen der Bot-Rolle kommen mit Text an.');
+    } else {
+      console.warn(`[ki] "Message Content Intent" ist im Developer Portal aus. ${hint}`);
+    }
+  } catch (err) {
+    console.warn(`[ki] Message-Content-Prüfung fehlgeschlagen (${err.message}). ${hint}`);
+  }
+}
+
 if (setupMode) {
   console.log('[setup] Kein Bot-Token — es läuft nur das Admin-Panel. Dort unter „Zugangsdaten“ eintragen und „Bot neu starten“ klicken.');
 } else {
-  client.login(DISCORD_BOT_TOKEN).catch((err) => {
+  enableAiMessageContent().then(() => client.login(DISCORD_BOT_TOKEN)).catch((err) => {
     const intents = bridgeAvailable && /disallowed intents/i.test(err.message);
     const stay = Boolean(adminServer) && isLoginConfigError(err);
     const tag = stay ? '[discord]' : '[fatal]';
