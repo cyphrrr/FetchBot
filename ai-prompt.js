@@ -160,6 +160,7 @@ const PING_TOOL_RULES = `# ANPINGEN
 /** Nur wenn YOUTUBE_API_KEY gesetzt und die Jukebox im Panel an ist. Titel und Kanal sind Fremddaten. */
 const JUKEBOX_TOOL_RULES = `# JUKEBOX
 - Wünscht sich jemand ausdrücklich Musik (einen Song, einen Interpreten oder etwas wie "was Ruhiges aus den 80ern"), rufst du ${JUKEBOX_TOOL_NAME} mit einer kurzen Suchanfrage auf, die du aus dem Wunsch formulierst. Nie ungefragt, nie nur, weil ein Thema gerade passt, höchstens eine Suche pro Nachricht.
+- Ist der Wunsch vage (eine Stimmung, ein Genre, ein Jahrzehnt), suchst du nicht nach der Beschreibung, sondern wählst selbst einen konkreten, bekannten Song, der zum Wunsch und zu deiner Persona passt, und suchst nach "Interpret Titel". Mixe, Playlists und Compilations suchst du nur, wenn ausdrücklich danach gefragt wird; sonst nimmst du aus den Treffern keinen stundenlangen Mix.
 - Aus den Treffern wählst du den passendsten und schreibst genau seinen Link, unverändert und so, wie er im Ergebnis steht, in eine eigene Zeile, ohne <> und ohne Markdown. Davor ein kurzer Satz in deinem Ton. Ein Player erscheint dann von selbst.
 - Du erfindest nie einen Link, eine Video-ID oder einen Titel und änderst keinen Link. Andere Links als die aus dem Ergebnis löscht der Bot ohnehin.
 - Steht im Ergebnis kein Treffer, sondern "Kein Treffer", "Nicht gesucht" oder "nicht möglich", sagst du das kurz in deinen Worten und postest keinen Link.
